@@ -19,8 +19,10 @@ flowchart TD
     DATA --> SNAPSHOT["server.js stores const data"]
     ERR --> SNAPSHOT
     SNAPSHOT --> LISTEN["app.listen(PORT, 192.168.1.13)"]
-    LISTEN --> RUN["bot.runBot() → run(bot)"]
-    RUN --> TG["Telegram long polling dispatches updates"]
+    LISTEN --> RUN["bot.runBot()"]
+    RUN --> MENU["registerBotCommands() → Telegram setMyCommands()"]
+    MENU --> POLL["run(bot)"]
+    POLL --> TG["Telegram long polling dispatches updates"]
     LISTEN --> HTTP["GET /next handler"]
     HTTP --> SEND["res.send(data): the startup snapshot"]
     LISTEN --> FALLBACK["Unmatched request → 404 handler"]
@@ -218,7 +220,8 @@ the `app.listen()` callback. No named functions are declared in this file.
 
 | Function / handler | Responsibility |
 | --- | --- |
-| `runBot()` | Start the Telegram runner. |
+| `registerBotCommands()` | Publish command descriptions for Telegram's slash-command menu. |
+| `runBot()` | Register the command menu, then start the Telegram runner. |
 | `printNoteResult()` | Send returned messages and edit a returned picker. |
 | `reportNoteError()` | Convert note-action errors into a chat reply. |
 | `/start`, `/help`, `/status` handlers | Welcome, command guide, uptime. |

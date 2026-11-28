@@ -119,7 +119,9 @@ npm start
 ```
 
 This runs `node app/server.js`, reads the calendar, starts Express, and calls
-`runBot()`. Send `/help` to your Telegram bot. Check the HTTP response with:
+`runBot()`. At startup, `registerBotCommands()` publishes the command menu to
+Telegram: type `/` in the bot chat to see the commands and their descriptions.
+Send `/help` for detailed usage. Check the HTTP response with:
 
 ```sh
 curl http://YOUR_SERVER_LAN_IP:3000/next

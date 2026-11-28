@@ -174,6 +174,21 @@ bot.on("message", async (ctx) => {   //ctx = context
 
 bot.catch((error) => console.error("Bot error:", error));
 
+// Publish the command menu Telegram shows when the user types '/'.
+export async function registerBotCommands() {
+  return bot.api.setMyCommands({
+    commands: [
+      { command: "start", description: "Welcome message and shortcuts" },
+      { command: "help", description: "Explain all commands and examples" },
+      { command: "status", description: "Check the bot's uptime" },
+      { command: "create", description: "Create an AI note: /create instructions" },
+      { command: "read", description: "Choose a note to read, or filter by title" },
+      { command: "delete", description: "Choose a note to delete, or filter by title" },
+    ],
+  });
+}
+
 export async function runBot() {
+  await registerBotCommands();
   await run(bot);
 }
