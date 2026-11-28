@@ -159,6 +159,7 @@ instead of calling it at the top level.
 | `/start` | Welcome message and command shortcuts. |
 | `/help` | Detailed command guide. |
 | `/status` | Bot process uptime. |
+| `/create` | Ask what the note should contain. Send your instructions next, or tap **Back** to cancel. |
 | `/create <instructions>` | Ask Gemini to create a Markdown note, save its file, and insert metadata into SQLite. |
 | `/read` | Clickable list of note titles. Tap one for plain-text content. |
 | `/read <keyword>` | Filter the title list by a case-insensitive substring. |
@@ -169,6 +170,13 @@ instead of calling it at the top level.
 | Ordinary text | Independent Gemini chat response. |
 
 Aliases: `/create_note`, `/read_note`, and `/delete_note`.
+
+Tapping `/create` in Telegram's command menu starts the guided flow; you do not
+need to type the command again. Its Back button cancels that prompt and shows
+the command shortcuts. Each prompt belongs to its user and chat, expires after
+30 minutes, and is cleared after one text message. `/start`, `/read`, and
+`/delete` also leave the creation flow. Sending `/create <instructions>` still
+works as a one-message shortcut. Pending prompts are cleared on restart.
 
 Lists contain eight notes per page, with Previous/Next buttons. IDs distinguish
 duplicate titles. Selection state expires after 30 minutes of inactivity and
@@ -344,5 +352,7 @@ temporary model unavailability.
 npm test
 ```
 
-Access-control tests exercise the actual bot handlers with simulated Telegram
-updates and an isolated database. They do not contact Telegram or Gemini.
+Tests exercise the actual bot handlers with simulated Telegram updates, local
+Gemini response fixtures, and isolated data. They cover access control, guided
+creation, Back cancellation, and per-user/chat drafts without contacting
+Telegram or Gemini.

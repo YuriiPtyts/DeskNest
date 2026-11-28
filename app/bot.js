@@ -29,6 +29,7 @@ bot.use(async (ctx, next) => {
 });
 
 bot.command("start", async (ctx) => {
+  note.cancelNoteCreation({ chatId: ctx.chatId, userId: ctx.from?.id });
   await ctx.reply({
     text: "Welcome to DeskNest!\n/create — create a note\n/read — choose a note to read\n/delete — choose a note to delete\n/help — explain all commands\n\nOr send a message to chat with AI.",
   });
@@ -44,6 +45,7 @@ bot.command("help", async (ctx) => {
       "/status — Show whether the bot is running and its uptime.",
       "",
       "CREATE A NOTE",
+      "/create — Ask what the note should contain. Send your instructions next, or tap Back to cancel.",
       "/create <instructions> — Ask AI to write and save a Markdown note.",
       "Example: /create Summarize how OAuth works",
       "",
@@ -80,29 +82,26 @@ bot.command("status", async (ctx) => {
 bot.command(["create", "create_note"], async (ctx) => {
   if (!ctx.message?.text) return; // Skip photos, stickers, and other non-text messages.
   const requirements = ctx.match.trim();
-  if (!requirements) {
-    await ctx.reply({ text: "Usage: /create <what to write about>" });
-    return;
-  }
-
   try {
-    await ctx.api.sendChatAction({
-          chat_id: ctx.message.chat.id,
-          action: "typing",
-        });
-
-    const response = await gemini.makeNoteWithAi(requirements);
-    const {title, pathOfNote} = await note.createNote(response);
-    
-    await ctx.reply({  text: `The location of note is ${pathOfNote}.\nIts title is ${title}` });
-
+    const owner = { chatId: ctx.chatId, userId: ctx.from?.id };
+    if (!requirements) {
+      await printNoteResult(ctx, note.beginNoteCreation(owner));
+      return;
+    }
+    note.cancelNoteCreation(owner);
+    await createNoteFromInstructions(ctx, requirements);
   } catch (error) {
-    console.error("Something failed:", error.message);
-    await ctx.reply({ text: "Please try again in a moment." });
+    console.error("Create note failed:", error.message);
+    await ctx.reply({ text: "Could not create the note. Tap /create to try again." });
   }
-  
 });
 
+async function createNoteFromInstructions(ctx, requirements) {
+  await ctx.api.sendChatAction({ chat_id: ctx.chatId, action: "typing" });
+  const response = await gemini.makeNoteWithAi(requirements);
+  const { title, pathOfNote } = await note.createNote(response);
+  await ctx.reply({ text: `The location of note is ${pathOfNote}.\nIts title is ${title}` });
+}
 
 // Render the messages and optional updated keyboard returned by note.js.
 async function printNoteResult(ctx, result) {
@@ -171,8 +170,13 @@ bot.on("callback_query", async (ctx, next) => {
 
 bot.on("message", async (ctx) => {   //ctx = context
   if (!ctx.message?.text) return; // Skip photos, stickers, and other non-text messages.
+  const creatingNote = note.consumeNoteCreation({ chatId: ctx.chatId, userId: ctx.from?.id });
 
   try {
+    if (creatingNote) {
+      await createNoteFromInstructions(ctx, ctx.message.text);
+      return;
+    }
     await ctx.api.sendChatAction({
           chat_id: ctx.message.chat.id,
           action: "typing",
@@ -186,8 +190,10 @@ bot.on("message", async (ctx) => {   //ctx = context
       await ctx.reply({ text: text.slice(i, i + 4000) });
     }
   } catch (error) {
-    console.error("AI request failed:", error.message);
-    await ctx.reply({ text: "Please try again in a moment." });
+    console.error(creatingNote ? "Create note failed:" : "AI request failed:", error.message);
+    await ctx.reply({ text: creatingNote
+      ? "Could not create the note. Tap /create to try again."
+      : "Please try again in a moment." });
   }
 });
 
@@ -200,7 +206,7 @@ export async function registerBotCommands() {
       { command: "start", description: "Welcome message and shortcuts" },
       { command: "help", description: "Explain all commands and examples" },
       { command: "status", description: "Check the bot's uptime" },
-      { command: "create", description: "Create an AI note: /create instructions" },
+      { command: "create", description: "Start a note, then send your instructions" },
       { command: "read", description: "Choose a note to read, or filter by title" },
       { command: "delete", description: "Choose a note to delete, or filter by title" },
     ],

@@ -151,8 +151,54 @@ export function toPlainText(markdown) {
 
 // Commands return reply data; only bot.js communicates with Telegram.
 const pickers = new Map();
+const pendingCreations = new Map();
 const PICKER_LIFETIME = 30 * 60 * 1000;
 const MAX_PICKERS = 100;
+
+function creationKey(owner) {
+  return `${owner.chatId}:${owner.userId}`;
+}
+
+// Wait for this user's next text message, with a Back button to leave the flow.
+export function beginNoteCreation(owner) {
+  for (const [key, pending] of pendingCreations) {
+    if (pending.expiresAt <= Date.now()) pendingCreations.delete(key);
+  }
+  const key = creationKey(owner);
+  pendingCreations.delete(key);
+  if (pendingCreations.size >= MAX_PICKERS) {
+    pendingCreations.delete(pendingCreations.keys().next().value);
+  }
+
+  const token = randomBytes(6).toString("hex");
+  pendingCreations.set(key, { token, expiresAt: Date.now() + PICKER_LIFETIME });
+  return {
+    messages: [{
+      text: "What should your note contain?\nSend your instructions, or tap Back to cancel.",
+      reply_markup: { inline_keyboard: [[{
+        text: "‹ Back",
+        callback_data: `notes:create:back:${token}`,
+      }]] },
+    }],
+  };
+}
+
+// Consume the pending prompt before starting AI work so it handles one message.
+export function consumeNoteCreation(owner) {
+  const key = creationKey(owner);
+  const pending = pendingCreations.get(key);
+  pendingCreations.delete(key);
+  return Boolean(pending && pending.expiresAt > Date.now());
+}
+
+// Optional tokens prevent a Back button from an older prompt cancelling a new one.
+export function cancelNoteCreation(owner, token) {
+  const key = creationKey(owner);
+  const pending = pendingCreations.get(key);
+  if (!pending || (token !== undefined && pending.token !== token)) return false;
+  pendingCreations.delete(key);
+  return pending.expiresAt > Date.now();
+}
 
 function shorten(text, limit = 55) {
   const characters = Array.from(text.replace(/\s+/g, " ").trim());
@@ -253,6 +299,7 @@ function openPicker(action, search, owner) {
 }
 
 export async function readNoteCommand(input, owner) {
+  cancelNoteCreation(owner);
   const selector = input.trim();
   if (/^id:[1-9]\d*$/i.test(selector)) {
     return await readResult(selector) ?? textResult("That note no longer exists.");
@@ -261,6 +308,7 @@ export async function readNoteCommand(input, owner) {
 }
 
 export async function deleteNoteCommand(input, owner) {
+  cancelNoteCreation(owner);
   const selector = input.trim();
   if (/^id:[1-9]\d*$/i.test(selector)) {
     const deletedNote = await deleteNote(selector);
@@ -273,6 +321,20 @@ export async function deleteNoteCommand(input, owner) {
 
 // Parse a clicked button, perform the action, and return messages/page updates.
 export async function handleNoteCallback(data, owner) {
+  const back = /^notes:create:back:([a-f0-9]{12})$/.exec(data);
+  if (back) {
+    if (!cancelNoteCreation(owner, back[1])) {
+      return textResult("This creation prompt is no longer active for you. Use /create to start again.");
+    }
+    return {
+      messages: [],
+      edit: {
+        text: "Note creation cancelled.\n\n/create — create a note\n/read — read a note\n/delete — delete a note\n/help — all commands\n\nOr send a message to chat with AI.",
+        reply_markup: { inline_keyboard: [] },
+      },
+    };
+  }
+
   const match = /^notes:([a-f0-9]{12}):(page|select):(\d+)$/.exec(data);
   const picker = match ? pickers.get(match[1]) : undefined;
   if (!picker || picker.expiresAt <= Date.now()) {

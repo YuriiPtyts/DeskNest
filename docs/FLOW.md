@@ -44,7 +44,13 @@ flowchart TD
     ROUTE -->|"/help"| HELP["Command guide reply"]
     ROUTE -->|"/status"| STATUS["process.uptime() → reply"]
     ROUTE -->|"/create or /create_note"| CREATE["ctx.match → requirements"]
-    CREATE --> GEMINI["gemini.makeNoteWithAi(requirements)"]
+    CREATE --> INPUT{"Instructions supplied?"}
+    INPUT -->|"yes"| DIRECT["cancelNoteCreation(owner)"]
+    DIRECT --> GENERATE["bot.createNoteFromInstructions(ctx, requirements)"]
+    INPUT -->|"no"| BEGIN["note.beginNoteCreation(owner)"]
+    BEGIN --> PROMPT["Return instruction prompt + Back button"]
+    PROMPT --> PRINT
+    GENERATE --> GEMINI["gemini.makeNoteWithAi(requirements)"]
     GEMINI --> SAVE["note.createNote(response)"]
     SAVE --> CREATED["ctx.reply(): title + pathOfNote"]
     ROUTE -->|"/read or /read_note"| READ["note.readNoteCommand(input, owner)"]
@@ -60,7 +66,9 @@ flowchart TD
     READ -.->|"error"| NOTEERR["bot.reportNoteError(ctx, error) → reply"]
     DELETE -.->|"error"| NOTEERR
     CALLBACK -.->|"error"| NOTEERR
-    ROUTE -->|"ordinary text"| CHAT["gemini.askAi(message)"]
+    ROUTE -->|"ordinary text"| PENDING{"consumeNoteCreation(owner)?"}
+    PENDING -->|"yes"| GENERATE
+    PENDING -->|"no"| CHAT["gemini.askAi(message)"]
     CHAT --> CHUNKS["output_text → chunks of up to 4000 → ctx.reply()"]
     UPDATE -.->|"unhandled handler error"| CATCH["bot.catch() logs the error"]
 ```
@@ -71,6 +79,10 @@ send Telegram messages themselves. `/create` and normal chat have their own
 error replies; note command failures go through `reportNoteError()`.
 The first `bot.use()` middleware checks the sender's numeric user ID before
 any command, AI message, or callback handler. An empty allowlist denies everyone.
+Guided creation is keyed by `creationKey(owner)` (user + chat). A prompt is
+consumed before AI work begins, so only one message is used. `/start`, `/read`,
+and `/delete` cancel a pending creation. A direct `/create <instructions>` also
+cancels any older prompt before generating the new note.
 
 ## 3. Creating, reading, deleting, and converting notes
 
@@ -133,7 +145,10 @@ flowchart TD
     BUTTONS --> SNAPSHOT["Save visible ID→filename snapshot"]
     SNAPSHOT --> PAYLOAD["Return text + inline_keyboard"]
 
-    CLICK["handleNoteCallback(data, owner)"] --> CHECK["Parse token/action/value; check expiry, owner, busy state"]
+    CLICK["handleNoteCallback(data, owner)"] --> BACK{"Creation Back button?"}
+    BACK -->|"yes"| CANCEL["cancelNoteCreation(owner, token)"]
+    CANCEL --> MENU["Return cancelled prompt edit + command shortcuts"]
+    BACK -->|"no"| CHECK["Parse token/action/value; check expiry, owner, busy state"]
     CHECK -->|"invalid / expired / wrong owner / busy"| NOTICE["textResult(): return notice"]
     CHECK -->|"page"| BUILD
     CHECK -->|"read selection"| READ["readResult(id, expectedFilename)"]
@@ -149,6 +164,8 @@ sessions. Note contents and metadata remain on disk. Callback data contains a
 short random token and an ID/page number, so long or Unicode titles do not
 exceed Telegram's 64-byte callback-data limit. Filename snapshots prevent an
 old selection from acting on a different note if SQLite reuses a deleted ID.
+Creation prompts use a separate bounded map with a 30-minute lifetime. Back
+buttons carry their prompt token, so an old button cannot cancel a newer prompt.
 
 ## 5. File functions
 
@@ -229,12 +246,13 @@ the `app.listen()` callback. No named functions are declared in this file.
 | `runBot()` | Register the command menu, then start the Telegram runner. |
 | `printNoteResult()` | Send returned messages and edit a returned picker. |
 | `reportNoteError()` | Convert note-action errors into a chat reply. |
+| `createNoteFromInstructions()` | Generate Markdown, save the note, and reply with its title/path. |
 | First `bot.use()` middleware | Enforce the Telegram user allowlist before routing any updates. |
 | `/start`, `/help`, `/status` handlers | Welcome, command guide, uptime. |
-| `/create` handler | Ask Gemini for Markdown, call `createNote()`, reply with title/path. |
+| `/create` handler | Start a guided prompt or generate a note from supplied instructions. |
 | `/read`, `/delete` handlers | Call note command functions and print their results. |
 | `callback_query` handler | Acknowledge a click; delegate to `handleNoteCallback()`. |
-| `message` handler | General Gemini chat and response chunking. |
+| `message` handler | Consume pending note instructions, or handle general Gemini chat. |
 | `bot.catch()` callback | Log unhandled bot errors. |
 
 ### `app/gemini.js`
@@ -262,6 +280,10 @@ the `app.listen()` callback. No named functions are declared in this file.
 | `readNote()` | Return metadata and the original Markdown content. |
 | `deleteNote()` | Remove the file and matching metadata; optionally verify the expected filename. |
 | `toPlainText()` | Convert Markdown and basic Obsidian wikilinks into readable text. |
+| `creationKey()` | Identify a pending creation by chat and user ID. |
+| `beginNoteCreation()` | Store a pending prompt and return its text and Back button. |
+| `consumeNoteCreation()` | Clear a prompt and report whether the next text should create a note. |
+| `cancelNoteCreation()` | Cancel a prompt, optionally checking the Back button's token. |
 | `shorten()` | Compact labels without splitting Unicode characters. |
 | `textResult()` | Wrap a text message in the command result format. |
 | `readResult()` | Read a note, convert it, and build Telegram-sized reply chunks. |
