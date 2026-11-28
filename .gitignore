@@ -1,0 +1,9 @@
+.env
+node_modules
+secrets.h
+.DS_Store
+.env.*
+!.env.example
+notes/
+*.db
+*.db-*

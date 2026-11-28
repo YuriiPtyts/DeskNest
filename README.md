@@ -1,0 +1,324 @@
+# DeskNest
+
+A small desk assistant combining Telegram, Gemini, local Markdown notes,
+SQLite, and a Google Calendar display on an ESP32 + SSD1306.
+
+## How it works
+
+![DeskNest application flow](docs/app-flow.png)
+
+See **[the complete function-level flow diagrams](docs/FLOW.md)** for every
+named application and firmware function, command routing, and button callbacks.
+
+- `bot.js` receives commands and sends the returned messages to Telegram.
+- `note.js` parses note actions, manages files/database metadata and clickable
+  selection state, and returns reply objects. It does not call Telegram.
+- `fs.js` reads, writes, and deletes `.md` files in `notes/`.
+- `gemini.js` calls the Gemini API for chat replies and Markdown note generation.
+- `calendar.js` reads your primary Google Calendar and formats one event.
+- `server.js` starts the HTTP endpoint and Telegram polling.
+- The ESP32 fetches event JSON over Wi-Fi and draws the countdown on the OLED.
+
+## Requirements
+
+- Node.js **22 or newer**; **Node.js 24 LTS** is a good deployment choice.
+  The installed `better-sqlite3` version requires Node.js 22+.
+- npm and an internet connection for Telegram, Gemini, and Google Calendar.
+- A Telegram bot token, a Gemini API key, and Google Calendar OAuth credentials.
+- Optional display: a classic ESP32 DevKit and a 128×64 I2C SSD1306.
+
+## Run locally
+
+### 1. Install dependencies
+
+For a new checkout:
+
+```sh
+git clone https://github.com/YuriiPtyts/DeskNest.git
+cd DeskNest
+```
+
+Then, from the **DeskNest project root**, run:
+
+```sh
+npm ci
+```
+
+Use `npm ci` again after moving the project to the Pi. `node_modules` contains
+platform-specific SQLite binaries, so install dependencies on each machine.
+
+### 2. Configure `.env`
+
+For a fresh checkout, copy the placeholder configuration:
+
+```sh
+cp .env.example .env
+```
+
+If `.env` already exists, edit that file instead. Use these keys:
+
+```dotenv
+PORT=3000
+TELEGRAM_BOT_TOKEN=YOUR_TELEGRAM_BOT_TOKEN
+GEMINI_API_KEY=YOUR_GEMINI_API_KEY
+GOOGLE_CLIENT_ID=YOUR_GOOGLE_CLIENT_ID
+GOOGLE_CLIENT_SECRET=YOUR_GOOGLE_CLIENT_SECRET
+GOOGLE_REFRESH_TOKEN=YOUR_GOOGLE_REFRESH_TOKEN
+TZ=Europe/Kyiv
+```
+
+Use your own IANA time zone for `TZ`; it controls the calendar's displayed local
+time. The firmware uses UTC timestamps to calculate countdowns.
+
+**Telegram:** create a bot with [@BotFather](https://t.me/BotFather) using
+`/newbot` and save its token. Private chats work with ordinary text messages.
+
+**Gemini:** create a key in [Google AI Studio](https://aistudio.google.com/apikey).
+The current code requests `gemini-3.5-flash-lite`. Model access and usage limits
+depend on your Google project. To change the model, edit both requests in
+`app/gemini.js`.
+
+**Google Calendar:** in Google Cloud, enable the Google Calendar API and create
+a **Desktop app** OAuth client. If the consent screen is External/Testing, add
+your Google email as a test user. Put the client ID and secret in `.env`.
+
+To obtain a refresh token, stop the app if it is running, then run this on your Mac:
+
+```sh
+node app/authorize.mjs
+```
+
+Open the printed URL in a browser **on that same machine**, approve read-only
+calendar access, and add the printed refresh token to `.env`. The callback uses
+`127.0.0.1:3000`, so port 3000 must be available. You can obtain the token on
+your Mac and copy the matching OAuth configuration to the Pi afterward.
+External apps in Testing normally have seven-day Calendar refresh tokens.
+
+### 3. Configure the listening address
+
+`app/server.js` currently binds to **`192.168.1.13`**, the original Mac's IP.
+Before running on a different host, change the address in `app.listen()`.
+For a home server, listening on all local interfaces is convenient:
+
+```js
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`DeskNest listening on port ${PORT}`);
+});
+```
+
+This is a configuration edit to make in `app/server.js`; the README does not
+apply it automatically. Clients still use the server's actual LAN address,
+such as `http://192.168.1.50:3000/next`, rather than `0.0.0.0`.
+
+### 4. Start the app
+
+From the project root:
+
+```sh
+npm start
+```
+
+This runs `node app/server.js`, reads the calendar, starts Express, and calls
+`runBot()`. Send `/help` to your Telegram bot. Check the HTTP response with:
+
+```sh
+curl http://YOUR_SERVER_LAN_IP:3000/next
+```
+
+Keep the process running. Press **Ctrl+C** to stop it. Run only one polling
+instance for a bot token: stop the Mac instance before starting the Pi instance.
+
+For **Telegram only**, without starting the HTTP/calendar entrypoint:
+
+```sh
+node --input-type=module -e 'import { runBot } from "./app/bot.js"; await runBot();'
+```
+
+`node app/bot.js` alone only registers handlers; that file exports `runBot()`
+instead of calling it at the top level.
+
+## Bot commands
+
+| Command | Result |
+| --- | --- |
+| `/start` | Welcome message and command shortcuts. |
+| `/help` | Detailed command guide. |
+| `/status` | Bot process uptime. |
+| `/create <instructions>` | Ask Gemini to create a Markdown note, save its file, and insert metadata into SQLite. |
+| `/read` | Clickable list of note titles. Tap one for plain-text content. |
+| `/read <keyword>` | Filter the title list by a case-insensitive substring. |
+| `/read id:12` | Read note ID 12 directly. |
+| `/delete` | Clickable list; tapping a title deletes its file and database row. |
+| `/delete <keyword>` | Filter the deletion list by title. |
+| `/delete id:12` | Delete note ID 12 directly. |
+| Ordinary text | Independent Gemini chat response. |
+
+Aliases: `/create_note`, `/read_note`, and `/delete_note`.
+
+Lists contain eight notes per page, with Previous/Next buttons. IDs distinguish
+duplicate titles. Selection state expires after 30 minutes of inactivity and
+is cleared when the process restarts; reopen `/read` or `/delete` to refresh it.
+Notes are stored as Markdown but converted with `toPlainText()` for reading in
+Telegram. The saved `.md` file is not rewritten by that conversion.
+
+## Data and files
+
+```text
+DeskNest/
+├── .env                       # Local credentials
+├── app/
+│   ├── server.js              # Main startup and GET /next
+│   ├── bot.js                 # Telegram handlers and reply rendering
+│   ├── gemini.js              # AI requests
+│   ├── note.js                # Notes, metadata, plain text, title selection
+│   ├── fs.js                  # Markdown file operations
+│   ├── calendar.js            # Calendar request and formatting
+│   └── authorize.mjs          # One-time OAuth authorization
+├── notes/                     # Markdown contents
+├── desknest.db                # SQLite note metadata
+├── desknest.db-wal             # SQLite write-ahead log while in use
+├── desknest.db-shm             # SQLite shared-memory bookkeeping
+├── esp32/calendar_display/    # OLED firmware and local secrets.h
+└── docs/                      # Flow image and full function diagrams
+```
+
+The database is created relative to the **working directory**. Markdown files
+are located relative to `app/fs.js`. Starting from the project root keeps them
+together. The `notes` table has `id`, `title`, `filename`, and `created_at`.
+
+For a simple offline backup, stop the app, copy `notes/` and `desknest.db`
+together with any present `desknest.db-wal` and `desknest.db-shm` files,
+then restart it. Keep `.env` and ESP32 `secrets.h` local. There is no Obsidian
+API integration yet: notes are normal Markdown files that can be opened or
+synchronized with an Obsidian vault.
+
+## ESP32 display
+
+Wire the classic ESP32 DevKit to the I2C OLED:
+
+| SSD1306 | ESP32 |
+| --- | --- |
+| VCC | 3V3 |
+| GND | GND |
+| SDA | GPIO 21 |
+| SCL | GPIO 22 |
+
+In `esp32/calendar_display/secrets.h`, set your Wi-Fi credentials and:
+
+```cpp
+const char* SERVER_URL = "http://YOUR_SERVER_LAN_IP:3000/next";
+```
+
+Using an installed Arduino CLI and Espressif's ESP32 board core:
+
+```sh
+arduino-cli lib install U8g2 ArduinoJson
+arduino-cli board list
+arduino-cli compile --fqbn esp32:esp32:esp32 esp32/calendar_display
+arduino-cli upload --port YOUR_SERIAL_PORT --fqbn esp32:esp32:esp32 esp32/calendar_display
+```
+
+Use ArduinoJson **7** and the board identifier matching your actual hardware.
+The commands above target a classic ESP32 Dev Module. Flashing from the Mac
+is sufficient; the Pi only needs to run Node.js. The ESP32 polls every 30 seconds
+and redraws its countdown every 100 ms, using NTP or the HTTP Date header.
+
+## Raspberry Pi 3 deployment
+
+### Recommended Linux: Raspberry Pi OS Lite (64-bit)
+
+Choose **Raspberry Pi OS Lite (64-bit)** in
+[Raspberry Pi Imager](https://www.raspberrypi.com/software/). It is officially
+[compatible with the Pi 3B](https://www.raspberrypi.com/software/operating-systems/).
+The Lite image omits the desktop, leaving more of the Pi's 1 GB RAM for the app.
+64-bit also matches `better-sqlite3`'s Linux ARM64 package support.
+
+Enable SSH and configure a user and network in Imager. Wired Ethernet is a good
+choice for an always-on server. AI requests run in Google's cloud; the Pi runs
+the bot, HTTP endpoint, SQLite, and file operations.
+
+### Install and start
+
+On the Pi, install basic tools:
+
+```sh
+sudo apt update
+sudo apt install -y git curl ca-certificates build-essential python3
+```
+
+Install Node.js 24 using the ARM64 instructions from
+[Node.js](https://nodejs.org/en/download) or
+[NodeSource](https://github.com/nodesource/distributions). For example, with
+the NodeSource Debian repository:
+
+```sh
+curl -fsSL https://deb.nodesource.com/setup_24.x -o /tmp/nodesource_setup.sh
+sudo bash /tmp/nodesource_setup.sh
+sudo apt install -y nodejs
+node --version
+node -p 'process.arch'
+```
+
+Expect Node.js 24.x and `arm64`. Then transfer this DeskNest directory to the
+Pi without `node_modules`, install dependencies with `npm ci`, and configure
+`.env` and the listening address as above. Transfer existing notes and the
+database while the old app is stopped if you want to retain them.
+
+You can clone [DeskNest](https://github.com/YuriiPtyts/DeskNest) directly on the
+Pi. The older `esp32-nodejs-calendar` repository contains the original calendar
+project; this repository includes the bot and notes implementation.
+
+Start with `npm start` from the Pi's DeskNest root. Update the ESP32's URL to the
+Pi's LAN IP and reflash it. A router DHCP reservation can keep that IP stable.
+
+### Run automatically with systemd
+
+After a successful manual start, stop it and create
+`/etc/systemd/system/desknest.service`. Replace `YOUR_USER`, the project path,
+and `/usr/bin/node` if `command -v node` reports a different executable:
+
+```ini
+[Unit]
+Description=DeskNest Telegram and calendar server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=YOUR_USER
+WorkingDirectory=/home/YOUR_USER/DeskNest
+ExecStart=/usr/bin/node /home/YOUR_USER/DeskNest/app/server.js
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`WorkingDirectory` lets dotenv and SQLite find the correct files. Enable it:
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now desknest
+sudo systemctl status desknest
+journalctl -u desknest -f
+```
+
+## Current behavior to know
+
+- **Calendar data is fetched once at startup.** `/next` serves that same object
+  until the Node process restarts. The ESP32 countdown runs locally, but the
+  server currently does not automatically advance to a new event.
+- The calendar parser currently expects a timed event. Empty calendars and
+  all-day events need additional handling; failures are logged and the calendar
+  function returns `undefined`.
+- The Telegram and calendar clients need internet access. The HTTP endpoint
+  and OLED communicate on the local network.
+- Gemini chat requests are independent; conversation memory is not implemented.
+- ESP8266/WLED controls, AI file tools, Obsidian synchronization, and general
+  file sharing are ideas for later work, not features in the current code.
+
+If port binding fails, check the address in `app/server.js`. If authentication
+fails, check `.env` from the project root. Telegram 409 polling errors usually
+mean another process is using the same bot token. Gemini 503 errors indicate
+temporary model unavailability.
