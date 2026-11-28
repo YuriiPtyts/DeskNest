@@ -9,6 +9,25 @@ const token = process.env.TELEGRAM_BOT_TOKEN;
 
 const bot = new Bot(token);
 
+// Only these Telegram user IDs can reach commands, AI requests, or note actions.
+// Missing or empty configuration denies access to everyone.
+const allowedUsers = new Set(
+  (process.env.ALLOWED_TELEGRAM_USER_IDS ?? "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter((id) => /^[1-9]\d*$/.test(id)),
+);
+
+bot.use(async (ctx, next) => {
+  if (allowedUsers.has(String(ctx.from?.id))) {
+    return next();
+  }
+
+  if (ctx.callbackQuery) {
+    await ctx.answerCallbackQuery({ text: "Access denied." });
+  }
+});
+
 bot.command("start", async (ctx) => {
   await ctx.reply({
     text: "Welcome to DeskNest!\n/create — create a note\n/read — choose a note to read\n/delete — choose a note to delete\n/help — explain all commands\n\nOr send a message to chat with AI.",

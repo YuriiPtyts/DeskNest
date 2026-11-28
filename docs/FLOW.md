@@ -36,7 +36,10 @@ listener and `runBot()`; it is not repeated inside the `/next` route.
 
 ```mermaid
 flowchart TD
-    UPDATE["runBot() → Telegram update"] --> ROUTE{"Update / command"}
+    UPDATE["runBot() → Telegram update"] --> ACCESS{"User ID in ALLOWED_TELEGRAM_USER_IDS?"}
+    ACCESS -->|"yes"| ROUTE{"Update / command"}
+    ACCESS -->|"no: message"| IGNORE["Ignore update"]
+    ACCESS -->|"no: callback"| DENIED["answerCallbackQuery(): Access denied"]
     ROUTE -->|"/start"| START["Welcome reply"]
     ROUTE -->|"/help"| HELP["Command guide reply"]
     ROUTE -->|"/status"| STATUS["process.uptime() → reply"]
@@ -66,6 +69,8 @@ The `ctx` object stays in `bot.js`. Note functions receive strings and ownership
 data (`chatId`, `userId`) and return reply data. They do not start polling or
 send Telegram messages themselves. `/create` and normal chat have their own
 error replies; note command failures go through `reportNoteError()`.
+The first `bot.use()` middleware checks the sender's numeric user ID before
+any command, AI message, or callback handler. An empty allowlist denies everyone.
 
 ## 3. Creating, reading, deleting, and converting notes
 
@@ -224,6 +229,7 @@ the `app.listen()` callback. No named functions are declared in this file.
 | `runBot()` | Register the command menu, then start the Telegram runner. |
 | `printNoteResult()` | Send returned messages and edit a returned picker. |
 | `reportNoteError()` | Convert note-action errors into a chat reply. |
+| First `bot.use()` middleware | Enforce the Telegram user allowlist before routing any updates. |
 | `/start`, `/help`, `/status` handlers | Welcome, command guide, uptime. |
 | `/create` handler | Ask Gemini for Markdown, call `createNote()`, reply with title/path. |
 | `/read`, `/delete` handlers | Call note command functions and print their results. |

@@ -60,6 +60,7 @@ If `.env` already exists, edit that file instead. Use these keys:
 ```dotenv
 PORT=3000
 TELEGRAM_BOT_TOKEN=YOUR_TELEGRAM_BOT_TOKEN
+ALLOWED_TELEGRAM_USER_IDS=123456789,987654321
 GEMINI_API_KEY=YOUR_GEMINI_API_KEY
 GOOGLE_CLIENT_ID=YOUR_GOOGLE_CLIENT_ID
 GOOGLE_CLIENT_SECRET=YOUR_GOOGLE_CLIENT_SECRET
@@ -72,6 +73,18 @@ time. The firmware uses UTC timestamps to calculate countdowns.
 
 **Telegram:** create a bot with [@BotFather](https://t.me/BotFather) using
 `/newbot` and save its token. Private chats work with ordinary text messages.
+
+Set `ALLOWED_TELEGRAM_USER_IDS` to the numeric Telegram user IDs of the people
+who may use the bot, separated by commas. Each person can obtain their ID from
+[@userinfobot](https://t.me/userinfobot). Use user IDs, not usernames or group
+chat IDs. Restart the app after changing the list.
+
+The access middleware runs before all handlers, including commands, ordinary
+AI messages, and note-selection callbacks. Unauthorized messages are ignored;
+unauthorized button clicks receive an access-denied notice. Missing, empty, or
+entirely invalid allowlists block everyone. Allowed users share the app's notes;
+the allowlist does not create separate personal note collections. This setting
+controls Telegram access; it does not restrict the HTTP `/next` endpoint.
 
 **Gemini:** create a key in [Google AI Studio](https://aistudio.google.com/apikey).
 The current code requests `gemini-3.5-flash-lite`. Model access and usage limits
@@ -324,3 +337,12 @@ If port binding fails, check the address in `app/server.js`. If authentication
 fails, check `.env` from the project root. Telegram 409 polling errors usually
 mean another process is using the same bot token. Gemini 503 errors indicate
 temporary model unavailability.
+
+## Tests
+
+```sh
+npm test
+```
+
+Access-control tests exercise the actual bot handlers with simulated Telegram
+updates and an isolated database. They do not contact Telegram or Gemini.
