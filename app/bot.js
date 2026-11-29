@@ -31,8 +31,9 @@ bot.use(async (ctx, next) => {
 
 bot.command("start", async (ctx) => {
   note.cancelNoteCreation({ chatId: ctx.chatId, userId: ctx.from?.id });
+  calendar.cancelEventCreation({ chatId: ctx.chatId, userId: ctx.from?.id });
   await ctx.reply({
-    text: "Welcome to DeskNest!\n/create — create a note\n/read — choose a note to read\n/delete — choose a note to delete\n/add_event — add a calendar event\n/help — explain all commands\n\nOr send a message to chat with AI.",
+    text: "Welcome to DeskNest!\n/create — create a note\n/read — choose a note to read\n/delete — choose a note to delete\n/add_event — add a calendar event\n/delete_event — delete an event\n/change_event — change an event\n/help — explain all commands\n\nOr send a message to chat with AI.",
   });
 });
 
@@ -63,9 +64,15 @@ bot.command("help", async (ctx) => {
       "/delete id:12 — Delete the note with database ID 12 directly.",
       "",
       "CALENDAR EVENTS",
+      "/add_event — Ask for event details. Send your description next, or tap Back to cancel.",
       "/add_event <description> — Ask AI to prepare an event, check availability, and add it if the time is free.",
       "Example: /add_event Dentist tomorrow at 15:00 for one hour",
       "If the time is booked, the bot returns available gaps instead.",
+      "/delete_event — Choose a day, then tap an event to delete it.",
+      "/change_event — Choose a day, an event, and a field; describe the change for AI.",
+      "You can supply a day directly: /delete_event 2026-12-01 or /change_event today.",
+      "Supported day formats: YYYY-MM-DD, today, tomorrow. Calendar lists use Europe/Warsaw time.",
+      "Edit fields: title, date/time, description, location. Back returns to the previous step.",
       "",
       "Aliases: /create_note, /read_note, and /delete_note work the same way.",
       "",
@@ -90,6 +97,7 @@ bot.command(["create", "create_note"], async (ctx) => {
   const requirements = ctx.match.trim();
   try {
     const owner = { chatId: ctx.chatId, userId: ctx.from?.id };
+    calendar.cancelEventCreation(owner);
     if (!requirements) {
       await printNoteResult(ctx, note.beginNoteCreation(owner));
       return;
@@ -110,26 +118,61 @@ async function createNoteFromInstructions(ctx, requirements) {
 }
 
 bot.command("add_event", async (ctx) => {
-  note.cancelNoteCreation({ chatId: ctx.chatId, userId: ctx.from?.id });
   const description = ctx.match.trim();
-  if (!description) {
-    await ctx.reply({ text: "Usage: /add_event <description>\nExample: /add_event Dentist tomorrow at 15:00 for one hour" });
-    return;
-  }
-
   try {
-    await ctx.api.sendChatAction({ chat_id: ctx.chatId, action: "typing" });
-    const result = await calendar.addNewEvent(description);
-    for (let offset = 0; offset < result.length; offset += 4000) {
-      await ctx.reply({ text: result.slice(offset, offset + 4000) });
+    const owner = { chatId: ctx.chatId, userId: ctx.from?.id };
+    note.cancelNoteCreation(owner);
+    if (!description) {
+      await printNoteResult(ctx, calendar.beginEventCreation(owner));
+      return;
     }
+    calendar.cancelEventCreation(owner);
+    await addEventFromDescription(ctx, description);
   } catch (error) {
     console.error("Add event failed:", error.message);
-    await ctx.reply({ text: "Could not add the calendar event. Please try again." });
+    await ctx.reply({ text: "Could not add the calendar event. Tap /add_event to try again." });
   }
 });
 
-// Render the messages and optional updated keyboard returned by note.js.
+async function addEventFromDescription(ctx, description) {
+  await ctx.api.sendChatAction({ chat_id: ctx.chatId, action: "typing" });
+  const result = await calendar.addNewEvent(description);
+  for (let offset = 0; offset < result.length; offset += 4000) {
+    await ctx.reply({ text: result.slice(offset, offset + 4000) });
+  }
+}
+
+bot.command("delete_event", async (ctx) => {
+  const owner = { chatId: ctx.chatId, userId: ctx.from?.id };
+  note.cancelNoteCreation(owner);
+  try {
+    const result = await calendar.deleteEventCommand(ctx.match, owner);
+    await printNoteResult(ctx, result);
+  } catch (error) {
+    await reportCalendarError(ctx, error);
+  }
+});
+
+bot.command("change_event", async (ctx) => {
+  const owner = { chatId: ctx.chatId, userId: ctx.from?.id };
+  note.cancelNoteCreation(owner);
+  try {
+    const result = await calendar.changeEventCommand(ctx.match, owner);
+    await printNoteResult(ctx, result);
+  } catch (error) {
+    await reportCalendarError(ctx, error);
+  }
+});
+
+async function reportCalendarError(ctx, error) {
+  console.error("Calendar action failed:", error.message);
+  const text = Number(error.code ?? error.status) === 403
+    ? "Google denied calendar access. Check your OAuth permissions and refresh token."
+    : "Could not complete that calendar action. Try again or open /delete_event or /change_event.";
+  await ctx.reply({ text });
+}
+
+// Render messages and an optional updated keyboard returned by the data modules.
 async function printNoteResult(ctx, result) {
   for (const message of result.messages) {
     await ctx.reply(message);
@@ -156,6 +199,7 @@ async function reportNoteError(ctx, error) {
 
 bot.command(["read", "read_note"], async (ctx) => {
   try {
+    calendar.cancelEventCreation({ chatId: ctx.chatId, userId: ctx.from?.id });
     const result = await note.readNoteCommand(ctx.match, {
       chatId: ctx.chatId,
       userId: ctx.from?.id,
@@ -168,6 +212,7 @@ bot.command(["read", "read_note"], async (ctx) => {
 
 bot.command(["delete", "delete_note"], async (ctx) => {
   try {
+    calendar.cancelEventCreation({ chatId: ctx.chatId, userId: ctx.from?.id });
     const result = await note.deleteNoteCommand(ctx.match, {
       chatId: ctx.chatId,
       userId: ctx.from?.id,
@@ -180,27 +225,46 @@ bot.command(["delete", "delete_note"], async (ctx) => {
 
 bot.on("callback_query", async (ctx, next) => {
   const data = ctx.callbackQuery.data;
-  if (!data?.startsWith("notes:")) return next();
+  const noteCallback = data?.startsWith("notes:");
+  const eventCallback = data?.startsWith("calendar:");
+  if (!noteCallback && !eventCallback) return next();
 
   try {
     await ctx.answerCallbackQuery();
-    const result = await note.handleNoteCallback(data, {
-      chatId: ctx.chatId,
-      userId: ctx.from?.id,
-    });
+    const owner = { chatId: ctx.chatId, userId: ctx.from?.id };
+    const result = noteCallback
+      ? await note.handleNoteCallback(data, owner)
+      : await calendar.handleEventCallback(data, owner);
     await printNoteResult(ctx, result);
   } catch (error) {
-    await reportNoteError(ctx, error);
+    if (eventCallback) await reportCalendarError(ctx, error);
+    else await reportNoteError(ctx, error);
   }
 });
 
 bot.on("message", async (ctx) => {   //ctx = context
   if (!ctx.message?.text) return; // Skip photos, stickers, and other non-text messages.
-  const creatingNote = note.consumeNoteCreation({ chatId: ctx.chatId, userId: ctx.from?.id });
+  const owner = { chatId: ctx.chatId, userId: ctx.from?.id };
+  try {
+    const result = await calendar.handleCalendarInput(ctx.message.text, owner);
+    if (result) {
+      await printNoteResult(ctx, result);
+      return;
+    }
+  } catch (error) {
+    await reportCalendarError(ctx, error);
+    return;
+  }
+  const creatingNote = note.consumeNoteCreation(owner);
+  const creatingEvent = calendar.consumeEventCreation(owner);
 
   try {
     if (creatingNote) {
       await createNoteFromInstructions(ctx, ctx.message.text);
+      return;
+    }
+    if (creatingEvent) {
+      await addEventFromDescription(ctx, ctx.message.text);
       return;
     }
     await ctx.api.sendChatAction({
@@ -216,10 +280,12 @@ bot.on("message", async (ctx) => {   //ctx = context
       await ctx.reply({ text: text.slice(i, i + 4000) });
     }
   } catch (error) {
-    console.error(creatingNote ? "Create note failed:" : "AI request failed:", error.message);
+    console.error(creatingNote ? "Create note failed:" : creatingEvent ? "Add event failed:" : "AI request failed:", error.message);
     await ctx.reply({ text: creatingNote
       ? "Could not create the note. Tap /create to try again."
-      : "Please try again in a moment." });
+      : creatingEvent
+        ? "Could not add the calendar event. Tap /add_event to try again."
+        : "Please try again in a moment." });
   }
 });
 
@@ -235,7 +301,9 @@ export async function registerBotCommands() {
       { command: "create", description: "Start a note, then send your instructions" },
       { command: "read", description: "Choose a note to read, or filter by title" },
       { command: "delete", description: "Choose a note to delete, or filter by title" },
-      { command: "add_event", description: "Add a calendar event after checking availability" },
+      { command: "add_event", description: "Start an event, then send the date and details" },
+      { command: "delete_event", description: "Choose a day and an event to delete" },
+      { command: "change_event", description: "Choose an event and describe what to change" },
     ],
   });
 }

@@ -53,12 +53,23 @@ flowchart TD
     GENERATE --> GEMINI["gemini.makeNoteWithAi(requirements)"]
     GEMINI --> SAVE["note.createNote(response)"]
     SAVE --> CREATED["ctx.reply(): title + pathOfNote"]
-    ROUTE -->|"/add_event"| EVENT["calendar.addNewEvent(description)"]
+    ROUTE -->|"/add_event"| EVENTINPUT{"Description supplied?"}
+    EVENTINPUT -->|"no"| EVENTPROMPT["calendar.beginEventCreation(owner)"]
+    EVENTPROMPT --> PRINT
+    EVENTINPUT -->|"yes"| EVENTGENERATE["bot.addEventFromDescription(ctx, description)"]
+    EVENTGENERATE --> EVENT["calendar.addNewEvent(description)"]
     EVENT --> EVENTREPLY["ctx.reply(): Completed, free gaps, or an error"]
+    ROUTE -->|"/delete_event"| EVENTDELETE["calendar.deleteEventCommand(input, owner)"]
+    ROUTE -->|"/change_event"| EVENTCHANGE["calendar.changeEventCommand(input, owner)"]
+    EVENTDELETE --> RESULT
+    EVENTCHANGE --> RESULT
     ROUTE -->|"/read or /read_note"| READ["note.readNoteCommand(input, owner)"]
     ROUTE -->|"/delete or /delete_note"| DELETE["note.deleteNoteCommand(input, owner)"]
-    ROUTE -->|"notes: button callback"| ACK["ctx.answerCallbackQuery()"]
-    ACK --> CALLBACK["note.handleNoteCallback(data, owner)"]
+    ROUTE -->|"notes: or calendar: button callback"| ACK["ctx.answerCallbackQuery()"]
+    ACK --> CALLBACKTYPE{"Callback prefix"}
+    CALLBACKTYPE -->|"notes:"| CALLBACK["note.handleNoteCallback(data, owner)"]
+    CALLBACKTYPE -->|"calendar:"| EVENTBACK["calendar.handleEventCallback(data, owner)"]
+    EVENTBACK --> RESULT
     READ --> RESULT["Return messages and optional edit payload"]
     DELETE --> RESULT
     CALLBACK --> RESULT
@@ -68,9 +79,13 @@ flowchart TD
     READ -.->|"error"| NOTEERR["bot.reportNoteError(ctx, error) → reply"]
     DELETE -.->|"error"| NOTEERR
     CALLBACK -.->|"error"| NOTEERR
-    ROUTE -->|"ordinary text"| PENDING{"consumeNoteCreation(owner)?"}
+    ROUTE -->|"ordinary text"| MANAGERINPUT["calendar.handleCalendarInput(text, owner)"]
+    MANAGERINPUT -->|"calendar day / edit input"| RESULT
+    MANAGERINPUT -->|"no pending management input"| PENDING{"consumeNoteCreation(owner)?"}
     PENDING -->|"yes"| GENERATE
-    PENDING -->|"no"| CHAT["gemini.askAi(message)"]
+    PENDING -->|"no"| PENDINGEVENT{"consumeEventCreation(owner)?"}
+    PENDINGEVENT -->|"yes"| EVENTGENERATE
+    PENDINGEVENT -->|"no"| CHAT["gemini.askAi(message)"]
     CHAT --> CHUNKS["output_text → chunks of up to 4000 → ctx.reply()"]
     UPDATE -.->|"unhandled handler error"| CATCH["bot.catch() logs the error"]
 ```
@@ -85,6 +100,9 @@ Guided creation is keyed by `creationKey(owner)` (user + chat). A prompt is
 consumed before AI work begins, so only one message is used. `/start`, `/read`,
 `/delete`, and `/add_event` cancel a pending creation. A direct `/create <instructions>` also
 cancels any older prompt before generating the new note.
+Event input is keyed by `eventCreationKey(owner)` and follows the same
+begin/consume/cancel pattern. The bot cancels the other input mode when starting
+note or event creation. `/start`, `/read`, and `/delete` leave either mode.
 
 ## 3. Creating, reading, deleting, and converting notes
 
@@ -237,8 +255,14 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    COMMAND["/add_event description"] --> VALIDATE["Check description; cancel pending note prompt"]
-    VALIDATE --> ADD["calendar.addNewEvent(message)"]
+    COMMAND["/add_event"] --> INPUT{"Description supplied?"}
+    INPUT -->|"no"| BEGIN["beginEventCreation(owner): save token + prompt + Back"]
+    BEGIN --> NEXT["Next text → consumeEventCreation(owner)"]
+    NEXT --> GENERATOR["bot.addEventFromDescription(ctx, description)"]
+    INPUT -->|"yes"| GENERATOR
+    BEGIN --> BACK["Back callback → handleEventCallback()"]
+    BACK --> CANCEL["cancelEventCreation(owner, token) → return menu edit"]
+    GENERATOR --> ADD["calendar.addNewEvent(message)"]
     ADD --> GENERATE["gemini.createNewCalendarEvent(message)"]
     GENERATE --> JSON["Strip Markdown fences; JSON.parse() event parameters"]
     JSON --> DATES["Read requestBody.start/end.dateTime; validate times"]
@@ -259,6 +283,45 @@ The availability query spans all dates touched by the proposed event. Gap
 formatting uses `Europe/Warsaw`. The operation returns a string for the bot to
 send. It does not update `server.js`'s startup-only `/next` snapshot.
 
+## 9. Day-based deletion and AI field editing
+
+```mermaid
+flowchart TD
+    COMMAND["/delete_event or /change_event with optional day"] --> OPEN["deleteEventCommand() / changeEventCommand() → openEventManager()"]
+    OPEN --> DAY{"Day supplied?"}
+    DAY -->|"no / invalid"| PROMPT["buildEventDayPrompt()"]
+    PROMPT --> INPUT["handleCalendarInput(): parse the next message"]
+    DAY -->|"yes"| LIST["listEventsForDay()"]
+    INPUT --> LIST
+    LIST --> RANGE["parseCalendarDay() → calendarDayRange() → zonedDayStart()"]
+    RANGE --> GOOGLE["fetchCalendarEvents(): events.list(), including API pagination"]
+    GOOGLE --> MENU["buildEventList(): title/time buttons + UI pagination"]
+    MENU --> CLICK["handleEventCallback() → handleEventManagerCallback()"]
+    CLICK --> CHECK["Validate owner, expiry, menu version, and selected index"]
+    CHECK -->|"delete"| DELETE["deleteCalendarEvent(id) → events.delete()"]
+    DELETE --> REFRESH["Remove cached item; return reply + updated menu"]
+    CHECK -->|"change"| CURRENT["events.get(id) → buildEventFields()"]
+    CURRENT --> FIELD["Select title / time / description / location"]
+    FIELD --> ASK["buildEventChangePrompt()"]
+    ASK --> TEXT["handleCalendarInput(): new instructions"]
+    TEXT --> UPDATE["changeCalendarEvent(id, field, description)"]
+    UPDATE --> AI["gemini.createCalendarEventPatch() → JSON.parse()"]
+    AI --> VALIDATE["validateEventPatch(): retain only the selected field"]
+    VALIDATE -->|"time changed"| BUSY["eventInterval() + fetchCalendarEvents(): exclude current event / transparent events"]
+    BUSY -->|"conflict"| RETRY["Return retry prompt with Back"]
+    BUSY -->|"free"| PATCH["events.patch(), with If-Match when an ETag exists"]
+    VALIDATE -->|"other field"| PATCH
+    PATCH --> RESULT["Return success + updated field menu or event list"]
+```
+
+Day queries cover local midnight to the next local midnight, so a DST day can
+be 23 or 25 hours. Lists include overlapping, all-day, and expanded recurring
+occurrences. Short callback data references an owner-bound session, version,
+and index; raw Google event IDs and free-form titles stay out of callbacks.
+API pagination and the eight-row Telegram pages are handled independently.
+`storeEventPrompt()` bounds and expires the shared calendar input sessions;
+only creation-kind sessions are consumed by `consumeEventCreation()`.
+
 ## Function inventory
 
 ### `app/server.js`
@@ -275,13 +338,16 @@ the `app.listen()` callback. No named functions are declared in this file.
 | `printNoteResult()` | Send returned messages and edit a returned picker. |
 | `reportNoteError()` | Convert note-action errors into a chat reply. |
 | `createNoteFromInstructions()` | Generate Markdown, save the note, and reply with its title/path. |
+| `addEventFromDescription()` | Call event creation and send its success/conflict response. |
+| `reportCalendarError()` | Log calendar failures and return a user-facing error reply. |
 | First `bot.use()` middleware | Enforce the Telegram user allowlist before routing any updates. |
 | `/start`, `/help`, `/status` handlers | Welcome, command guide, uptime. |
 | `/create` handler | Start a guided prompt or generate a note from supplied instructions. |
-| `/add_event` handler | Pass an event description to `calendar.addNewEvent()` and send its returned text. |
+| `/add_event` handler | Start guided event input or process a directly supplied description. |
+| `/delete_event`, `/change_event` handlers | Call calendar functions and render their returned lists/prompts. |
 | `/read`, `/delete` handlers | Call note command functions and print their results. |
-| `callback_query` handler | Acknowledge a click; delegate to `handleNoteCallback()`. |
-| `message` handler | Consume pending note instructions, or handle general Gemini chat. |
+| `callback_query` handler | Acknowledge a click; delegate to note or event callback functions. |
+| `message` handler | Consume pending note/event instructions, or handle general Gemini chat. |
 | `bot.catch()` callback | Log unhandled bot errors. |
 
 ### `app/gemini.js`
@@ -291,6 +357,7 @@ the `app.listen()` callback. No named functions are declared in this file.
 | `askAi()` | Request a plain-text chat answer. |
 | `makeNoteWithAi()` | Request a Markdown note matching the user's instructions. |
 | `createNewCalendarEvent()` | Generate event parameters and parse the JSON from Gemini's reply. |
+| `createCalendarEventPatch()` | Convert instructions for one selected field into a JSON update. |
 
 ### `app/calendar.js`
 
@@ -303,6 +370,39 @@ the `app.listen()` callback. No named functions are declared in this file.
 | `addGap()` | Nested helper adding a free interval with its duration in minutes. |
 | `checkGap()` | Check that the proposed event fits entirely inside one free gap. |
 | `parseGaps()` | Format free intervals into date/from/to lines in Warsaw time. |
+| `eventCreationKey()` | Identify pending event input by chat and user. |
+| `beginEventCreation()` | Store an event prompt and return its text and Back button. |
+| `consumeEventCreation()` | Consume one pending event description before AI processing. |
+| `cancelEventCreation()` | Cancel event input, optionally checking its prompt token. |
+| `handleEventCallback()` | Route creation Back or event-management clicks and return response data. |
+
+#### Event management helpers in `app/calendar.js`
+
+| Function | Responsibility |
+| --- | --- |
+| `storeEventPrompt()` | Replace the user's calendar input state and expire/bound old sessions. |
+| `localCalendarDate()` | Get the date in Warsaw time from an instant. |
+| `parseCalendarDay()` | Validate YYYY-MM-DD and resolve today/tomorrow in Warsaw. |
+| `zonedDayStart()` | Resolve local midnight with its correct DST offset. |
+| `calendarDayRange()` | Produce the selected day's exclusive-ended query interval. |
+| `fetchCalendarEvents()` | Fetch all API pages of non-cancelled event occurrences. |
+| `listEventsForDay()` | Return a day's normalized range and events. |
+| `deleteCalendarEvent()` | Delete the chosen Google event ID. |
+| `eventInterval()` | Resolve timed/all-day event boundaries into milliseconds. |
+| `validateEventPatch()` | Validate proposed fields and retain only the user's selected field. |
+| `changeCalendarEvent()` | Fetch current data, request an AI patch, check overlaps, and patch Google. |
+| `shortEventTitle()` | Compact event titles for buttons. |
+| `eventButtonLabel()` | Format an all-day/timed/overnight button using nested time/day helpers. |
+| `managerButton()` | Build a short versioned callback payload. |
+| `buildEventDayPrompt()` | Ask for a date and offer Back/cancel. |
+| `buildEventList()` | Render a valid page of current selectable event slots. |
+| `buildEventFields()` | Return the four-field editing menu. |
+| `buildEventChangePrompt()` | Ask for a new field value, optionally showing a retry message. |
+| `openEventManager()` | Start a deletion/editing workflow and fetch its initial day if supplied. |
+| `deleteEventCommand()` | Return day selection or a clickable deletion list. |
+| `changeEventCommand()` | Return day selection or a clickable editing list. |
+| `handleCalendarInput()` | Handle a typed day or AI edit instructions and return reply data. |
+| `handleEventManagerCallback()` | Handle event selection, deletion, fields, pagination, and Back. |
 
 ### `app/note.js`
 

@@ -329,7 +329,7 @@ export async function handleNoteCallback(data, owner) {
     return {
       messages: [],
       edit: {
-        text: "Note creation cancelled.\n\n/create — create a note\n/read — read a note\n/delete — delete a note\n/help — all commands\n\nOr send a message to chat with AI.",
+        text: "Note creation cancelled.\n\n/create — create a note\n/read — read a note\n/delete — delete a note\n/add_event — add a calendar event\n/delete_event — delete an event\n/change_event — change an event\n/help — all commands\n\nOr send a message to chat with AI.",
         reply_markup: { inline_keyboard: [] },
       },
     };

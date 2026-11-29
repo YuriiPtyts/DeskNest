@@ -15,7 +15,8 @@ named application and firmware function, command routing, and button callbacks.
   selection state, and returns reply objects. It does not call Telegram.
 - `fs.js` reads, writes, and deletes `.md` files in `notes/`.
 - `gemini.js` calls the Gemini API for chat replies and Markdown note generation.
-- `calendar.js` reads your Google Calendar, checks availability, and creates events.
+- `calendar.js` lists, creates, deletes, and edits Google Calendar events, and
+  manages the calendar selection/input flows.
 - `server.js` starts the HTTP endpoint and Telegram polling.
 - The ESP32 fetches event JSON over Wi-Fi and draws the countdown on the OLED.
 
@@ -171,7 +172,12 @@ instead of calling it at the top level.
 | `/delete` | Clickable list; tapping a title deletes its file and database row. |
 | `/delete <keyword>` | Filter the deletion list by title. |
 | `/delete id:12` | Delete note ID 12 directly. |
-| `/add_event <description>` | Ask Gemini to prepare an event, check availability, and insert it if free. Conflicts return alternative gaps. |
+| `/add_event` | Ask for event details. Send the description next, or tap **Back** to cancel. |
+| `/add_event <description>` | Add an event directly after checking availability. Conflicts return alternative gaps. |
+| `/delete_event` | Ask for a day, then show clickable event titles. Tapping an event deletes it. |
+| `/delete_event <day>` | Open the deletion list directly for that day. |
+| `/change_event` | Ask for a day, select an event, select a field, and describe the change for AI. |
+| `/change_event <day>` | Open the event-editing list directly for that day. |
 | Ordinary text | Independent Gemini chat response. |
 
 Aliases: `/create_note`, `/read_note`, and `/delete_note`.
@@ -186,7 +192,42 @@ works as a one-message shortcut. Pending prompts are cleared on restart.
 For calendar events, include the desired date, time, and duration, for example:
 `/add_event Dentist tomorrow at 15:00 for one hour`. A free slot returns
 `Completed.`; a conflict returns available gaps without inserting an event.
-Calling `/add_event` without a description shows usage instructions.
+Tapping `/add_event` starts the same guided flow as note creation: describe the
+event in your next message or tap Back to cancel. Include its date, start time,
+and duration. Prompts are scoped to the user/chat and expire after 30 minutes.
+Starting `/create` switches to note input; starting `/add_event` switches to event
+input. `/start`, `/read`, and `/delete` leave either input mode. Old Back buttons
+cannot cancel newer prompts. The direct `/add_event <description>` shortcut
+remains available.
+
+### Deleting and changing calendar events
+
+Use `YYYY-MM-DD`, `today`, or `tomorrow` for the day. Calendar day boundaries
+use **Europe/Warsaw**, including daylight-saving changes. Examples:
+
+```text
+/delete_event 2026-12-01
+/change_event tomorrow
+```
+
+Both commands list live events from Google, eight per page, with their times
+and titles. All-day and overnight events are included, and duplicate titles
+have separate selection buttons. Deleting a recurring occurrence removes that
+selected occurrence, rather than its entire series. A deletion immediately
+removes the selected event and refreshes the list.
+
+For changes, tap an event, then choose **Title**, **Date and time**,
+**Description**, or **Location**. Describe the new value in your next message;
+Gemini converts it into a JSON patch. Only the selected field is sent to Google.
+For example, choose Date and time and send “Move it to Friday at 14:00 for one
+hour.” Time changes are checked against other busy events; the selected event
+itself and transparent events are excluded from that check.
+
+Back returns from the input prompt to the field menu, from fields to the event
+list, and from the list to day selection. Back on the day prompt cancels the
+action. Invalid dates/updates can be retried. Menus belong to their user/chat,
+expire after 30 minutes, and old buttons cannot act on a newer menu state.
+Starting another note or calendar workflow replaces the pending input mode.
 
 Lists contain eight notes per page, with Previous/Next buttons. IDs distinguish
 duplicate titles. Selection state expires after 30 minutes of inactivity and
@@ -364,5 +405,6 @@ npm test
 
 Tests exercise the actual bot handlers with simulated Telegram updates, local
 Gemini response fixtures, and isolated data. They cover access control, guided
-creation, Back cancellation, per-user/chat drafts, and calendar availability
-and event creation without contacting Telegram, Gemini, or Google Calendar.
+creation, Back cancellation, per-user/chat drafts, calendar availability,
+event creation, date/DST handling, selection menus, deletion, and AI field
+updates without contacting Telegram, Gemini, or Google Calendar.

@@ -65,6 +65,25 @@ export async function createNewCalendarEvent(message){
   // console.log(event.requestBody.summary); // "Meeting with friend"}
   return event; 
 }
+
+export async function createCalendarEventPatch(event, field, message) {
+  const shape = field === "time"
+    ? '{"start":{"dateTime":"RFC3339 with offset","timeZone":"Europe/Warsaw"},"end":{"dateTime":"RFC3339 with offset","timeZone":"Europe/Warsaw"}}'
+    : JSON.stringify({ [field]: "new text" });
+  const response = await ai.interactions.create({
+    model: "gemini-3.5-flash-lite",
+    input: `Update the selected Google Calendar event field. Return only valid JSON matching this shape: ${shape}.
+Only change the selected field: ${field}. Do not include IDs or unrelated fields.
+For time changes preserve the current duration unless a new duration is requested.
+For all-day events you may return start.date and end.date as YYYY-MM-DD instead; the end date is exclusive.
+Timezone: Europe/Warsaw. Current time: ${new Date().toISOString()}.
+Current event: ${JSON.stringify({ summary: event.summary, description: event.description, location: event.location, start: event.start, end: event.end })}
+User's instructions: ${message}`,
+  });
+  const text = response.output_text;
+  if (typeof text !== "string") throw new Error("The AI returned no event update.");
+  return JSON.parse(text.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""));
+}
 // console.log(await createNewCalendarEvent("i need to go meet my friend today at around 18:00 and ill go home at 22:00"));
 // askAi("what is the grass");
 
