@@ -3,6 +3,7 @@ import * as gemini from "./gemini.js";
 import { Bot } from "node-telegram-bot-api";
 import { run } from "node-telegram-bot-api/node";
 import * as note from "./note.js";
+import * as calendar from "./calendar.js";
 
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
@@ -31,7 +32,7 @@ bot.use(async (ctx, next) => {
 bot.command("start", async (ctx) => {
   note.cancelNoteCreation({ chatId: ctx.chatId, userId: ctx.from?.id });
   await ctx.reply({
-    text: "Welcome to DeskNest!\n/create — create a note\n/read — choose a note to read\n/delete — choose a note to delete\n/help — explain all commands\n\nOr send a message to chat with AI.",
+    text: "Welcome to DeskNest!\n/create — create a note\n/read — choose a note to read\n/delete — choose a note to delete\n/add_event — add a calendar event\n/help — explain all commands\n\nOr send a message to chat with AI.",
   });
 });
 
@@ -60,6 +61,11 @@ bot.command("help", async (ctx) => {
       "/delete <keyword> — Filter the deletion list by title.",
       "Example: /delete OAuth",
       "/delete id:12 — Delete the note with database ID 12 directly.",
+      "",
+      "CALENDAR EVENTS",
+      "/add_event <description> — Ask AI to prepare an event, check availability, and add it if the time is free.",
+      "Example: /add_event Dentist tomorrow at 15:00 for one hour",
+      "If the time is booked, the bot returns available gaps instead.",
       "",
       "Aliases: /create_note, /read_note, and /delete_note work the same way.",
       "",
@@ -102,6 +108,26 @@ async function createNoteFromInstructions(ctx, requirements) {
   const { title, pathOfNote } = await note.createNote(response);
   await ctx.reply({ text: `The location of note is ${pathOfNote}.\nIts title is ${title}` });
 }
+
+bot.command("add_event", async (ctx) => {
+  note.cancelNoteCreation({ chatId: ctx.chatId, userId: ctx.from?.id });
+  const description = ctx.match.trim();
+  if (!description) {
+    await ctx.reply({ text: "Usage: /add_event <description>\nExample: /add_event Dentist tomorrow at 15:00 for one hour" });
+    return;
+  }
+
+  try {
+    await ctx.api.sendChatAction({ chat_id: ctx.chatId, action: "typing" });
+    const result = await calendar.addNewEvent(description);
+    for (let offset = 0; offset < result.length; offset += 4000) {
+      await ctx.reply({ text: result.slice(offset, offset + 4000) });
+    }
+  } catch (error) {
+    console.error("Add event failed:", error.message);
+    await ctx.reply({ text: "Could not add the calendar event. Please try again." });
+  }
+});
 
 // Render the messages and optional updated keyboard returned by note.js.
 async function printNoteResult(ctx, result) {
@@ -209,6 +235,7 @@ export async function registerBotCommands() {
       { command: "create", description: "Start a note, then send your instructions" },
       { command: "read", description: "Choose a note to read, or filter by title" },
       { command: "delete", description: "Choose a note to delete, or filter by title" },
+      { command: "add_event", description: "Add a calendar event after checking availability" },
     ],
   });
 }

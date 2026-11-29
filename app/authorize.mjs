@@ -55,7 +55,10 @@ server.listen(3000, "127.0.0.1", () => {
   const url = auth.generateAuthUrl({
     access_type: "offline",
     prompt: "consent",
-    scope: ["https://www.googleapis.com/auth/calendar.events.readonly"],
+    scope: [
+      "https://www.googleapis.com/auth/calendar.events",
+      "https://www.googleapis.com/auth/calendar.events.freebusy",
+    ],
     state,
   });
 

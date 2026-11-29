@@ -53,6 +53,8 @@ flowchart TD
     GENERATE --> GEMINI["gemini.makeNoteWithAi(requirements)"]
     GEMINI --> SAVE["note.createNote(response)"]
     SAVE --> CREATED["ctx.reply(): title + pathOfNote"]
+    ROUTE -->|"/add_event"| EVENT["calendar.addNewEvent(description)"]
+    EVENT --> EVENTREPLY["ctx.reply(): Completed, free gaps, or an error"]
     ROUTE -->|"/read or /read_note"| READ["note.readNoteCommand(input, owner)"]
     ROUTE -->|"/delete or /delete_note"| DELETE["note.deleteNoteCommand(input, owner)"]
     ROUTE -->|"notes: button callback"| ACK["ctx.answerCallbackQuery()"]
@@ -81,7 +83,7 @@ The first `bot.use()` middleware checks the sender's numeric user ID before
 any command, AI message, or callback handler. An empty allowlist denies everyone.
 Guided creation is keyed by `creationKey(owner)` (user + chat). A prompt is
 consumed before AI work begins, so only one message is used. `/start`, `/read`,
-and `/delete` cancel a pending creation. A direct `/create <instructions>` also
+`/delete`, and `/add_event` cancel a pending creation. A direct `/create <instructions>` also
 cancels any older prompt before generating the new note.
 
 ## 3. Creating, reading, deleting, and converting notes
@@ -231,6 +233,32 @@ flowchart TD
     CACHE -.-> DRAW
 ```
 
+## 8. Creating a calendar event
+
+```mermaid
+flowchart TD
+    COMMAND["/add_event description"] --> VALIDATE["Check description; cancel pending note prompt"]
+    VALIDATE --> ADD["calendar.addNewEvent(message)"]
+    ADD --> GENERATE["gemini.createNewCalendarEvent(message)"]
+    GENERATE --> JSON["Strip Markdown fences; JSON.parse() event parameters"]
+    JSON --> DATES["Read requestBody.start/end.dateTime; validate times"]
+    DATES --> QUERY["checkFreeBusyTime(start day, end day)"]
+    QUERY --> API["calendar.freebusy.query()"]
+    API --> GAPS["Sort busy intervals; addGap() builds free intervals"]
+    GAPS --> FITS{"await checkGap(start, end, free)?"}
+    FITS -->|"yes"| INSERT["calendar.events.insert(parameters)"]
+    INSERT --> DONE["Return Completed."]
+    FITS -->|"no"| FORMAT["parseGaps(free)"]
+    FORMAT --> ALTERNATIVES["Return available ranges or no-free-gaps message"]
+    DONE --> REPLY["bot.js sends returned text in chunks"]
+    ALTERNATIVES --> REPLY
+    ADD -.->|"failure"| ERROR["Rethrow; bot command sends a failure reply"]
+```
+
+The availability query spans all dates touched by the proposed event. Gap
+formatting uses `Europe/Warsaw`. The operation returns a string for the bot to
+send. It does not update `server.js`'s startup-only `/next` snapshot.
+
 ## Function inventory
 
 ### `app/server.js`
@@ -250,6 +278,7 @@ the `app.listen()` callback. No named functions are declared in this file.
 | First `bot.use()` middleware | Enforce the Telegram user allowlist before routing any updates. |
 | `/start`, `/help`, `/status` handlers | Welcome, command guide, uptime. |
 | `/create` handler | Start a guided prompt or generate a note from supplied instructions. |
+| `/add_event` handler | Pass an event description to `calendar.addNewEvent()` and send its returned text. |
 | `/read`, `/delete` handlers | Call note command functions and print their results. |
 | `callback_query` handler | Acknowledge a click; delegate to `handleNoteCallback()`. |
 | `message` handler | Consume pending note instructions, or handle general Gemini chat. |
@@ -261,6 +290,7 @@ the `app.listen()` callback. No named functions are declared in this file.
 | --- | --- |
 | `askAi()` | Request a plain-text chat answer. |
 | `makeNoteWithAi()` | Request a Markdown note matching the user's instructions. |
+| `createNewCalendarEvent()` | Generate event parameters and parse the JSON from Gemini's reply. |
 
 ### `app/calendar.js`
 
@@ -268,6 +298,11 @@ the `app.listen()` callback. No named functions are declared in this file.
 | --- | --- |
 | `getCalendarData()` | Fetch and format the earliest event that has not ended. |
 | `formatTime()` | Nested helper formatting a timestamp as local hours/minutes. |
+| `addNewEvent()` | Generate parameters, check gaps, insert an available event, or return alternatives. |
+| `checkFreeBusyTime()` | Fetch busy periods and calculate free gaps in the requested date range. |
+| `addGap()` | Nested helper adding a free interval with its duration in minutes. |
+| `checkGap()` | Check that the proposed event fits entirely inside one free gap. |
+| `parseGaps()` | Format free intervals into date/from/to lines in Warsaw time. |
 
 ### `app/note.js`
 

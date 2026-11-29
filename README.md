@@ -15,7 +15,7 @@ named application and firmware function, command routing, and button callbacks.
   selection state, and returns reply objects. It does not call Telegram.
 - `fs.js` reads, writes, and deletes `.md` files in `notes/`.
 - `gemini.js` calls the Gemini API for chat replies and Markdown note generation.
-- `calendar.js` reads your primary Google Calendar and formats one event.
+- `calendar.js` reads your Google Calendar, checks availability, and creates events.
 - `server.js` starts the HTTP endpoint and Telegram polling.
 - The ESP32 fetches event JSON over Wi-Fi and draws the countdown on the OLED.
 
@@ -101,11 +101,15 @@ To obtain a refresh token, stop the app if it is running, then run this on your 
 node app/authorize.mjs
 ```
 
-Open the printed URL in a browser **on that same machine**, approve read-only
-calendar access, and add the printed refresh token to `.env`. The callback uses
+Open the printed URL in a browser **on that same machine**, approve calendar
+event management and availability access, and add the printed refresh token
+to `.env`. The callback uses
 `127.0.0.1:3000`, so port 3000 must be available. You can obtain the token on
 your Mac and copy the matching OAuth configuration to the Pi afterward.
 External apps in Testing normally have seven-day Calendar refresh tokens.
+Event creation and Free/Busy require the `calendar.events` and
+`calendar.events.freebusy` OAuth scopes in `app/authorize.mjs`. If an existing
+token was granted only read access, rerun authorization and replace it.
 
 ### 3. Configure the listening address
 
@@ -167,6 +171,7 @@ instead of calling it at the top level.
 | `/delete` | Clickable list; tapping a title deletes its file and database row. |
 | `/delete <keyword>` | Filter the deletion list by title. |
 | `/delete id:12` | Delete note ID 12 directly. |
+| `/add_event <description>` | Ask Gemini to prepare an event, check availability, and insert it if free. Conflicts return alternative gaps. |
 | Ordinary text | Independent Gemini chat response. |
 
 Aliases: `/create_note`, `/read_note`, and `/delete_note`.
@@ -174,9 +179,14 @@ Aliases: `/create_note`, `/read_note`, and `/delete_note`.
 Tapping `/create` in Telegram's command menu starts the guided flow; you do not
 need to type the command again. Its Back button cancels that prompt and shows
 the command shortcuts. Each prompt belongs to its user and chat, expires after
-30 minutes, and is cleared after one text message. `/start`, `/read`, and
-`/delete` also leave the creation flow. Sending `/create <instructions>` still
+30 minutes, and is cleared after one text message. `/start`, `/read`, `/delete`,
+and `/add_event` also leave the creation flow. Sending `/create <instructions>` still
 works as a one-message shortcut. Pending prompts are cleared on restart.
+
+For calendar events, include the desired date, time, and duration, for example:
+`/add_event Dentist tomorrow at 15:00 for one hour`. A free slot returns
+`Completed.`; a conflict returns available gaps without inserting an event.
+Calling `/add_event` without a description shows usage instructions.
 
 Lists contain eight notes per page, with Previous/Next buttons. IDs distinguish
 duplicate titles. Selection state expires after 30 minutes of inactivity and
@@ -354,5 +364,5 @@ npm test
 
 Tests exercise the actual bot handlers with simulated Telegram updates, local
 Gemini response fixtures, and isolated data. They cover access control, guided
-creation, Back cancellation, and per-user/chat drafts without contacting
-Telegram or Gemini.
+creation, Back cancellation, per-user/chat drafts, and calendar availability
+and event creation without contacting Telegram, Gemini, or Google Calendar.
