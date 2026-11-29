@@ -33,33 +33,28 @@ const EVENT_FIELDS = {
 // 2. Public calendar operations
 
 export async function getCalendarData() {
-  try {
-    const { data } = await calendar.events.list({
-      calendarId: "primary",
-      timeMin: new Date().toISOString(),
-      singleEvents: true,
-      orderBy: "startTime",
-      maxResults: 1,
-    });
-    const event = data.items?.[0];
-    if (!event) return null;
+  const { data } = await calendar.events.list({
+    calendarId: "primary",
+    timeMin: new Date().toISOString(),
+    singleEvents: true,
+    orderBy: "startTime",
+    maxResults: 1,
+  });
+  const event = data.items?.[0];
+  if (!event) return null;
 
-    const { start, end } = eventInterval(event);
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
-      throw new Error("The calendar event has invalid start/end dates.");
-    }
-    const now = Date.now();
-    return {
-      title: event.summary || "Untitled event",
-      startsAt: start,
-      endsAt: end,
-      timeLabel: event.start.date ? "All day" : `${formatTime(start)} - ${formatTime(end)}`,
-      current: now >= start && now < end,
-    };
-  } catch (error) {
-    console.error("Calendar request failed:", error.message);
-    process.exitCode = 1;
+  const { start, end } = eventInterval(event);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+    throw new Error("The calendar event has invalid start/end dates.");
   }
+  const now = Date.now();
+  return {
+    title: event.summary || "Untitled event",
+    startsAt: start,
+    endsAt: end,
+    timeLabel: event.start.date ? "All day" : `${formatTime(start)} - ${formatTime(end)}`,
+    current: now >= start && now < end,
+  };
 }
 
 export async function addNewEvent(message) {

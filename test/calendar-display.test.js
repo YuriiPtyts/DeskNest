@@ -12,13 +12,14 @@ const botUrl = new URL("../app/bot.js", import.meta.url).href;
 const googleUrl = import.meta.resolve("googleapis/build/src/apis/calendar/index.js");
 const expressUrl = import.meta.resolve("express");
 
-test("calendar display handles empty results and all-day events, and /next sends JSON null", async () => {
+test("calendar display refreshes deleted events, supports all-day data, and reports upstream failures", async () => {
   const directory = await mkdtemp(join(tmpdir(), "desknest-calendar-display-"));
   const script = `
     import assert from "node:assert/strict";
     import { once } from "node:events";
     import { mock } from "node:test";
     let responseData = { items: [] };
+    let queryError;
     const errors = [];
     const originalError = console.error;
     console.error = (...args) => {
@@ -27,7 +28,10 @@ test("calendar display handles empty results and all-day events, and /next sends
     };
     mock.module(${JSON.stringify(googleUrl)}, { namedExports: {
       auth: { OAuth2: class { setCredentials() {} } },
-      calendar: () => ({ events: { list: async () => ({ data: responseData }) } }),
+      calendar: () => ({ events: { list: async () => {
+        if (queryError) throw queryError;
+        return { data: responseData };
+      } } }),
     } });
     mock.module(${JSON.stringify(botUrl)}, { namedExports: { runBot: async () => {} } });
     const calendar = await import(${JSON.stringify(calendarUrl)});
@@ -65,7 +69,10 @@ test("calendar display handles empty results and all-day events, and /next sends
     }
 
     // Exercise the actual Express route without starting Telegram or binding a LAN IP.
-    responseData = { items: [] };
+    responseData = { items: [{ summary: "Deleted meeting",
+      start: { dateTime: "2026-12-01T10:00:00+01:00" },
+      end: { dateTime: "2026-12-01T11:00:00+01:00" },
+    }] };
     const { default: express } = await import(${JSON.stringify(expressUrl)});
     const originalListen = express.application.listen;
     let server;
@@ -76,11 +83,36 @@ test("calendar display handles empty results and all-day events, and /next sends
     try {
       await import(${JSON.stringify(serverUrl)});
       if (!server.listening) await once(server, "listening");
-      const response = await fetch("http://127.0.0.1:" + server.address().port + "/next");
+      const url = "http://127.0.0.1:" + server.address().port + "/next";
+      const first = await fetch(url);
+      assert.equal((await first.json()).title, "Deleted meeting");
+
+      // The next poll must not retain a deleted event from server startup.
+      responseData = { items: [] };
+      const response = await fetch(url);
       assert.equal(response.status, 200);
       assert.ok(response.headers.get("content-type").includes("application/json"));
       assert.equal(await response.text(), "null");
+      assert.equal(response.headers.get("cache-control"), "no-store");
+
+      responseData = { items: [{ summary: "Replacement event",
+        start: { dateTime: "2026-12-01T12:00:00+01:00" },
+        end: { dateTime: "2026-12-01T13:00:00+01:00" },
+      }] };
+      const replacement = await fetch(url);
+      assert.equal((await replacement.json()).title, "Replacement event");
       assert.equal(errors.length, 0, errors.join("; "));
+
+      queryError = new Error("Google request unavailable");
+      const failed = await fetch(url);
+      assert.equal(failed.status, 502);
+      assert.deepEqual(await failed.json(), { error: "Could not fetch calendar data" });
+      assert.equal(errors.length, 1);
+      queryError = undefined;
+      responseData = { items: [] };
+      const recovered = await fetch(url);
+      assert.equal(recovered.status, 200);
+      assert.equal(await recovered.text(), "null");
       assert.equal(process.exitCode, undefined);
     } finally {
       express.application.listen = originalListen;

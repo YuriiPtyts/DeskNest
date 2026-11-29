@@ -11,30 +11,29 @@ flowchart TD
     START["npm start → app/server.js"] --> ENV["Load dotenv and imported modules"]
     ENV --> INIT["note.js: open desknest.db; enable WAL; create notes table"]
     INIT --> KEY["Register SQLite note_title() → normalizeTitle() → lowercase"]
-    KEY --> GET["calendar.getCalendarData() — awaited once"]
+    KEY --> LISTEN["app.listen(PORT, 192.168.1.13)"]
+    LISTEN --> HTTP["Each GET /next: Cache-Control no-store"]
+    HTTP --> GET["await calendar.getCalendarData()"]
     GET --> GOOGLE["calendar.events.list(): primary; timeMin=now; limit=1"]
     GOOGLE --> FOUND{"An event was returned?"}
     FOUND -->|"no"| EMPTY["Return null"]
     FOUND -->|"yes"| INTERVAL["eventInterval(): timed or all-day dates"]
     INTERVAL --> TIMES["calendar.formatTime() or All day label"]
     TIMES --> DATA["Return title, startsAt, endsAt, timeLabel, current"]
-    GET -->|"request/format error"| ERR["Log error; set exitCode=1; return undefined"]
-    DATA --> SNAPSHOT["server.js stores const data"]
-    EMPTY --> SNAPSHOT
-    ERR --> SNAPSHOT
-    SNAPSHOT --> LISTEN["app.listen(PORT, 192.168.1.13)"]
+    GET -->|"request/format error"| ERR["Route logs error and returns HTTP 502 JSON"]
+    DATA --> SEND["res.json(data): current event object or JSON null"]
+    EMPTY --> SEND
     LISTEN --> RUN["bot.runBot()"]
     RUN --> MENU["registerBotCommands() → Telegram setMyCommands()"]
     MENU --> POLL["run(bot)"]
     POLL --> TG["Telegram long polling dispatches updates"]
-    LISTEN --> HTTP["GET /next handler"]
-    HTTP --> SEND["res.json(data): event object or JSON null"]
     LISTEN --> FALLBACK["Unmatched request → 404 handler"]
 ```
 
 Importing `bot.js` registers the handlers but does not start polling. Importing
-`note.js` initializes the database. The calendar fetch occurs before the HTTP
-listener and `runBot()`; it is not repeated inside the `/next` route.
+`note.js` initializes the database. The server and bot start without waiting
+for a calendar fetch. Each `/next` request awaits a fresh query; a provider
+failure becomes HTTP 502, while an empty calendar is valid JSON null.
 
 ## 2. Telegram routing and replies
 
@@ -292,7 +291,7 @@ handles empty/prose/invalid responses and optional clarification questions.
 availability query spans whole local days with exclusive next-midnight ends,
 including DST changes, through `eventDayRange()`. Gap
 formatting uses `Europe/Warsaw`. The operation returns a string for the bot to
-send. It does not update `server.js`'s startup-only `/next` snapshot.
+send. The ESP32 picks up changes through the next fresh `/next` request.
 
 ## 9. Day-based deletion and AI field editing
 

@@ -151,7 +151,7 @@ From the project root:
 npm start
 ```
 
-This runs `node app/server.js`, reads the calendar, starts Express, and calls
+This runs `node app/server.js`, starts Express, and calls
 `runBot()`. At startup, `registerBotCommands()` publishes the command menu to
 Telegram: type `/` in the bot chat to see the commands and their descriptions.
 Send `/help` for detailed usage. Check the HTTP response with:
@@ -402,12 +402,15 @@ journalctl -u desknest -f
 
 ## Current behavior to know
 
-- **Calendar data is fetched once at startup.** `/next` serves that same object
-  until the Node process restarts. The ESP32 countdown runs locally, but the
-  server currently does not automatically advance to a new event.
+- **Every `/next` request fetches current Google Calendar data.** The ESP32
+  polls every 30 seconds, so deleted/changed/new events appear on the next
+  successful poll. Responses use `Cache-Control: no-store`.
 - An empty calendar returns JSON `null`; the OLED can show “No upcoming events.”
   Timed events have a local time range. All-day events use the label “All day”
   with numeric midnight boundaries in Warsaw time, including DST changes.
+- Google request failures return HTTP 502 rather than a successful empty
+  response. The ESP32 keeps its previous event with the OLD/offline indicator
+  until a successful response arrives.
 - The Telegram and calendar clients need internet access. The HTTP endpoint
   and OLED communicate on the local network.
 - Gemini chat requests are independent; conversation memory is not implemented.

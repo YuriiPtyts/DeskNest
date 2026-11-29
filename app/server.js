@@ -9,10 +9,15 @@ import * as bot from "./bot.js";
 const app = express();
 const PORT = process.env.PORT;
 
-const data = await calendar.getCalendarData();
-
 app.get('/next', async (req, res) => {
-  res.json(data);
+  res.set("Cache-Control", "no-store");
+  try {
+    const data = await calendar.getCalendarData();
+    res.json(data);
+  } catch (error) {
+    console.error("Calendar request failed:", error.message);
+    res.status(502).json({ error: "Could not fetch calendar data" });
+  }
 });
 
 app.use((req, res) => {
@@ -25,4 +30,3 @@ app.listen(PORT, "192.168.1.20", () => {
 
 
 bot.runBot();
-// console.log(data);
