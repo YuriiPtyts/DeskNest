@@ -12,7 +12,7 @@ const PORT = process.env.PORT;
 const data = await calendar.getCalendarData();
 
 app.get('/next', async (req, res) => {
-  res.send(data);
+  res.json(data);
 });
 
 app.use((req, res) => {
@@ -26,4 +26,3 @@ app.listen(PORT, "192.168.1.13", () => {
 
 bot.runBot();
 // console.log(data);
-

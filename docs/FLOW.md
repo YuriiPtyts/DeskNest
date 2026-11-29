@@ -13,10 +13,14 @@ flowchart TD
     INIT --> KEY["Register SQLite note_title() → normalizeTitle() → lowercase"]
     KEY --> GET["calendar.getCalendarData() — awaited once"]
     GET --> GOOGLE["calendar.events.list(): primary; timeMin=now; limit=1"]
-    GOOGLE --> TIMES["calendar.formatTime() formats start/end"]
+    GOOGLE --> FOUND{"An event was returned?"}
+    FOUND -->|"no"| EMPTY["Return null"]
+    FOUND -->|"yes"| INTERVAL["eventInterval(): timed or all-day dates"]
+    INTERVAL --> TIMES["calendar.formatTime() or All day label"]
     TIMES --> DATA["Return title, startsAt, endsAt, timeLabel, current"]
     GET -->|"request/format error"| ERR["Log error; set exitCode=1; return undefined"]
     DATA --> SNAPSHOT["server.js stores const data"]
+    EMPTY --> SNAPSHOT
     ERR --> SNAPSHOT
     SNAPSHOT --> LISTEN["app.listen(PORT, 192.168.1.13)"]
     LISTEN --> RUN["bot.runBot()"]
@@ -24,7 +28,7 @@ flowchart TD
     MENU --> POLL["run(bot)"]
     POLL --> TG["Telegram long polling dispatches updates"]
     LISTEN --> HTTP["GET /next handler"]
-    HTTP --> SEND["res.send(data): the startup snapshot"]
+    HTTP --> SEND["res.json(data): event object or JSON null"]
     LISTEN --> FALLBACK["Unmatched request → 404 handler"]
 ```
 
@@ -382,7 +386,7 @@ calendar parsing, or date calculations live here.
 
 | Function | Responsibility |
 | --- | --- |
-| `getCalendarData()` | Fetch and format the earliest event that has not ended. |
+| `getCalendarData()` | Return the earliest timed/all-day event, or null for an empty calendar. |
 | `formatTime()` | Format a timestamp as hours/minutes in the requested or server timezone. |
 | `addNewEvent()` | Generate parameters, check gaps, insert an available event, or return alternatives. |
 | `checkFreeBusyTime()` | Fetch busy periods and calculate free gaps in the requested date range. |

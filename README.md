@@ -405,9 +405,9 @@ journalctl -u desknest -f
 - **Calendar data is fetched once at startup.** `/next` serves that same object
   until the Node process restarts. The ESP32 countdown runs locally, but the
   server currently does not automatically advance to a new event.
-- The calendar parser currently expects a timed event. Empty calendars and
-  all-day events need additional handling; failures are logged and the calendar
-  function returns `undefined`.
+- An empty calendar returns JSON `null`; the OLED can show “No upcoming events.”
+  Timed events have a local time range. All-day events use the label “All day”
+  with numeric midnight boundaries in Warsaw time, including DST changes.
 - The Telegram and calendar clients need internet access. The HTTP endpoint
   and OLED communicate on the local network.
 - Gemini chat requests are independent; conversation memory is not implemented.

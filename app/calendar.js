@@ -41,15 +41,20 @@ export async function getCalendarData() {
       orderBy: "startTime",
       maxResults: 1,
     });
-    const event = data.items[0];
-    const start = Date.parse(event.start.dateTime);
-    const end = Date.parse(event.end.dateTime);
+    const event = data.items?.[0];
+    if (!event) return null;
+
+    const { start, end } = eventInterval(event);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+      throw new Error("The calendar event has invalid start/end dates.");
+    }
+    const now = Date.now();
     return {
-      title: event.summary,
+      title: event.summary || "Untitled event",
       startsAt: start,
       endsAt: end,
-      timeLabel: `${formatTime(start)} - ${formatTime(end)}`,
-      current: Date.now() >= start && Date.now() < end,
+      timeLabel: event.start.date ? "All day" : `${formatTime(start)} - ${formatTime(end)}`,
+      current: now >= start && now < end,
     };
   } catch (error) {
     console.error("Calendar request failed:", error.message);
