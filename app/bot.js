@@ -1,17 +1,14 @@
-import "dotenv/config"
-import * as gemini from "./gemini.js";
+import "dotenv/config";
 import { Bot } from "node-telegram-bot-api";
 import { run } from "node-telegram-bot-api/node";
+import * as gemini from "./gemini.js";
 import * as note from "./note.js";
 import * as calendar from "./calendar.js";
+import { COMMANDS, HELP_TEXT, WELCOME_TEXT } from "./bot-messages.js";
 
+// 1. Setup and access control
 
-const token = process.env.TELEGRAM_BOT_TOKEN;
-
-const bot = new Bot(token);
-
-// Only these Telegram user IDs can reach commands, AI requests, or note actions.
-// Missing or empty configuration denies access to everyone.
+const bot = new Bot(process.env.TELEGRAM_BOT_TOKEN);
 const allowedUsers = new Set(
   (process.env.ALLOWED_TELEGRAM_USER_IDS ?? "")
     .split(",")
@@ -19,293 +16,189 @@ const allowedUsers = new Set(
     .filter((id) => /^[1-9]\d*$/.test(id)),
 );
 
-bot.use(async (ctx, next) => {
-  if (allowedUsers.has(String(ctx.from?.id))) {
-    return next();
-  }
-
-  if (ctx.callbackQuery) {
-    await ctx.answerCallbackQuery({ text: "Access denied." });
-  }
-});
-
-bot.command("start", async (ctx) => {
-  note.cancelNoteCreation({ chatId: ctx.chatId, userId: ctx.from?.id });
-  calendar.cancelEventCreation({ chatId: ctx.chatId, userId: ctx.from?.id });
-  await ctx.reply({
-    text: "Welcome to DeskNest!\n/create — create a note\n/read — choose a note to read\n/delete — choose a note to delete\n/add_event — add a calendar event\n/delete_event — delete an event\n/change_event — change an event\n/help — explain all commands\n\nOr send a message to chat with AI.",
-  });
-});
-
-bot.command("help", async (ctx) => {
-  await ctx.reply({
-    text: [
-      "DeskNest commands",
-      "",
-      "/start — Show the welcome message.",
-      "/help — Show this guide.",
-      "/status — Show whether the bot is running and its uptime.",
-      "",
-      "CREATE A NOTE",
-      "/create — Ask what the note should contain. Send your instructions next, or tap Back to cancel.",
-      "/create <instructions> — Ask AI to write and save a Markdown note.",
-      "Example: /create Summarize how OAuth works",
-      "",
-      "READ NOTES",
-      "/read — Show clickable note titles. Tap one to read it.",
-      "/read <keyword> — Filter the list by title.",
-      "Example: /read OAuth",
-      "/read id:12 — Read the note with database ID 12 directly.",
-      "",
-      "DELETE NOTES",
-      "/delete — Show clickable titles. Tapping one deletes its file and database entry.",
-      "/delete <keyword> — Filter the deletion list by title.",
-      "Example: /delete OAuth",
-      "/delete id:12 — Delete the note with database ID 12 directly.",
-      "",
-      "CALENDAR EVENTS",
-      "/add_event — Ask for event details. Send your description next, or tap Back to cancel.",
-      "/add_event <description> — Ask AI to prepare an event, check availability, and add it if the time is free.",
-      "Example: /add_event Dentist tomorrow at 15:00 for one hour",
-      "If the time is booked, the bot returns available gaps instead.",
-      "/delete_event — Choose a day, then tap an event to delete it.",
-      "/change_event — Choose a day, an event, and a field; describe the change for AI.",
-      "You can supply a day directly: /delete_event 2026-12-01 or /change_event today.",
-      "Supported day formats: YYYY-MM-DD, today, tomorrow. Calendar lists use Europe/Warsaw time.",
-      "Edit fields: title, date/time, description, location. Back returns to the previous step.",
-      "",
-      "Aliases: /create_note, /read_note, and /delete_note work the same way.",
-      "",
-      "Lists show 8 notes per page. Use Previous/Next to browse. IDs distinguish notes with identical titles. Lists expire after 30 minutes of inactivity; open the command again to refresh them.",
-      "",
-      "Notes stay Markdown on disk and appear as plain text in chat.",
-      "Send any ordinary text message to chat with AI.",
-    ].join("\n"),
-  });
-});
-
-bot.command("status", async (ctx) => {
-  const minutes = Math.floor(process.uptime() / 60);
-
-  await ctx.reply({
-    text: `DeskNest is running.\nUptime: ${minutes} minutes.`,
-  });
-});
-
-bot.command(["create", "create_note"], async (ctx) => {
-  if (!ctx.message?.text) return; // Skip photos, stickers, and other non-text messages.
-  const requirements = ctx.match.trim();
-  try {
-    const owner = { chatId: ctx.chatId, userId: ctx.from?.id };
-    calendar.cancelEventCreation(owner);
-    if (!requirements) {
-      await printNoteResult(ctx, note.beginNoteCreation(owner));
-      return;
-    }
-    note.cancelNoteCreation(owner);
-    await createNoteFromInstructions(ctx, requirements);
-  } catch (error) {
-    console.error("Create note failed:", error.message);
-    await ctx.reply({ text: "Could not create the note. Tap /create to try again." });
-  }
-});
-
-async function createNoteFromInstructions(ctx, requirements) {
-  await ctx.api.sendChatAction({ chat_id: ctx.chatId, action: "typing" });
-  const response = await gemini.makeNoteWithAi(requirements);
-  const { title, pathOfNote } = await note.createNote(response);
-  await ctx.reply({ text: `The location of note is ${pathOfNote}.\nIts title is ${title}` });
+async function authorizeUser(ctx, next) {
+  if (allowedUsers.has(String(ctx.from?.id))) return next();
+  if (ctx.callbackQuery) await ctx.answerCallbackQuery({ text: "Access denied." });
 }
 
-bot.command("add_event", async (ctx) => {
-  const description = ctx.match.trim();
-  try {
-    const owner = { chatId: ctx.chatId, userId: ctx.from?.id };
-    note.cancelNoteCreation(owner);
-    if (!description) {
-      await printNoteResult(ctx, calendar.beginEventCreation(owner));
-      return;
-    }
-    calendar.cancelEventCreation(owner);
-    await addEventFromDescription(ctx, description);
-  } catch (error) {
-    console.error("Add event failed:", error.message);
-    await ctx.reply({ text: "Could not add the calendar event. Tap /add_event to try again." });
-  }
-});
+bot.use(authorizeUser);
 
-async function addEventFromDescription(ctx, description) {
-  await ctx.api.sendChatAction({ chat_id: ctx.chatId, action: "typing" });
-  const result = await calendar.addNewEvent(description);
-  for (let offset = 0; offset < result.length; offset += 4000) {
-    await ctx.reply({ text: result.slice(offset, offset + 4000) });
-  }
+// 2. Shared reply helpers: modules return data, this file sends it to Telegram.
+
+function ownerOf(ctx) {
+  return { chatId: ctx.chatId, userId: ctx.from?.id };
 }
 
-bot.command("delete_event", async (ctx) => {
-  const owner = { chatId: ctx.chatId, userId: ctx.from?.id };
+function cancelPendingInput(ctx) {
+  const owner = ownerOf(ctx);
   note.cancelNoteCreation(owner);
-  try {
-    const result = await calendar.deleteEventCommand(ctx.match, owner);
-    await printNoteResult(ctx, result);
-  } catch (error) {
-    await reportCalendarError(ctx, error);
-  }
-});
-
-bot.command("change_event", async (ctx) => {
-  const owner = { chatId: ctx.chatId, userId: ctx.from?.id };
-  note.cancelNoteCreation(owner);
-  try {
-    const result = await calendar.changeEventCommand(ctx.match, owner);
-    await printNoteResult(ctx, result);
-  } catch (error) {
-    await reportCalendarError(ctx, error);
-  }
-});
-
-async function reportCalendarError(ctx, error) {
-  console.error("Calendar action failed:", error.message);
-  const text = Number(error.code ?? error.status) === 403
-    ? "Google denied calendar access. Check your OAuth permissions and refresh token."
-    : "Could not complete that calendar action. Try again or open /delete_event or /change_event.";
-  await ctx.reply({ text });
+  calendar.cancelEventCreation(owner);
 }
 
-// Render messages and an optional updated keyboard returned by the data modules.
-async function printNoteResult(ctx, result) {
-  for (const message of result.messages) {
-    await ctx.reply(message);
+async function replyText(ctx, text) {
+  for (let offset = 0; offset < text.length;) {
+    let end = Math.min(offset + 4000, text.length);
+    const last = text.charCodeAt(end - 1);
+    if (end < text.length && last >= 0xD800 && last <= 0xDBFF) end--;
+    await ctx.reply({ text: text.slice(offset, end) });
+    offset = end;
   }
+}
+
+async function printResult(ctx, result) {
+  if (typeof result === "string") return replyText(ctx, result);
+  for (const message of result.messages) await ctx.reply(message);
   if (result.edit) {
     try {
       await ctx.editMessageText(result.edit);
     } catch (error) {
-      // Repeated page clicks can return the exact same text and buttons.
       if (!/message is not modified/i.test(error.message)) throw error;
     }
   }
 }
 
-async function reportNoteError(ctx, error) {
-  console.error("Note action failed:", error.message);
-  const text = error.code === "AMBIGUOUS_TITLE"
-    ? error.message
-    : error.code === "ENOENT"
-      ? "The note is listed in the database, but its file is missing."
-      : "Could not complete that note action. Please try again.";
-  await ctx.reply({ text });
+async function reportError(ctx, error, fallback) {
+  console.error("Bot action failed:", error.message);
+  let text = fallback;
+  if (error.code === "EVENT_DETAILS_REQUIRED") {
+    text = `${error.message}\n\nTap /add_event and send the complete event details.`;
+  } else if (error.code === "INVALID_CALENDAR_JSON") {
+    text = `${fallback}\n${error.message}`;
+  } else if (error.code === "AMBIGUOUS_TITLE") {
+    text = error.message;
+  } else if (error.code === "ENOENT") {
+    text = "The note is listed in the database, but its file is missing.";
+  } else if (Number(error.code ?? error.status) === 403) {
+    text = "Google denied calendar access. Check your OAuth permissions and refresh token.";
+  }
+  await replyText(ctx, text);
 }
 
-bot.command(["read", "read_note"], async (ctx) => {
+async function executeCommand(ctx, action, fallback) {
   try {
-    calendar.cancelEventCreation({ chatId: ctx.chatId, userId: ctx.from?.id });
-    const result = await note.readNoteCommand(ctx.match, {
-      chatId: ctx.chatId,
-      userId: ctx.from?.id,
-    });
-    await printNoteResult(ctx, result);
+    await printResult(ctx, await action());
   } catch (error) {
-    await reportNoteError(ctx, error);
+    await reportError(ctx, error, fallback);
   }
+}
+
+async function createNoteFromInstructions(ctx, instructions) {
+  await ctx.api.sendChatAction({ chat_id: ctx.chatId, action: "typing" });
+  const response = await gemini.makeNoteWithAi(instructions);
+  const { title, pathOfNote } = await note.createNote(response);
+  return `The location of note is ${pathOfNote}.\nIts title is ${title}`;
+}
+
+async function addEventFromDescription(ctx, description) {
+  await ctx.api.sendChatAction({ chat_id: ctx.chatId, action: "typing" });
+  return calendar.addNewEvent(description);
+}
+
+// 3. Basic commands
+
+bot.command("start", async (ctx) => {
+  cancelPendingInput(ctx);
+  await ctx.reply({ text: WELCOME_TEXT });
 });
 
-bot.command(["delete", "delete_note"], async (ctx) => {
-  try {
-    calendar.cancelEventCreation({ chatId: ctx.chatId, userId: ctx.from?.id });
-    const result = await note.deleteNoteCommand(ctx.match, {
-      chatId: ctx.chatId,
-      userId: ctx.from?.id,
-    });
-    await printNoteResult(ctx, result);
-  } catch (error) {
-    await reportNoteError(ctx, error);
-  }
-});
+bot.command("help", (ctx) => ctx.reply({ text: HELP_TEXT }));
+
+bot.command("status", (ctx) => ctx.reply({
+  text: `DeskNest is running.\nUptime: ${Math.floor(process.uptime() / 60)} minutes.`,
+}));
+
+// 4. Note commands
+
+bot.command(["create", "create_note"], (ctx) => executeCommand(ctx, async () => {
+  const owner = ownerOf(ctx);
+  const instructions = ctx.match.trim();
+  calendar.cancelEventCreation(owner);
+  if (!instructions) return note.beginNoteCreation(owner);
+  note.cancelNoteCreation(owner);
+  return createNoteFromInstructions(ctx, instructions);
+}, "Could not create the note. Tap /create to try again."));
+
+bot.command(["read", "read_note"], (ctx) => executeCommand(ctx, () => {
+  cancelPendingInput(ctx);
+  return note.readNoteCommand(ctx.match, ownerOf(ctx));
+}, "Could not read that note. Please try again."));
+
+bot.command(["delete", "delete_note"], (ctx) => executeCommand(ctx, () => {
+  cancelPendingInput(ctx);
+  return note.deleteNoteCommand(ctx.match, ownerOf(ctx));
+}, "Could not delete that note. Please try again."));
+
+// 5. Calendar commands
+
+bot.command("add_event", (ctx) => executeCommand(ctx, async () => {
+  const owner = ownerOf(ctx);
+  const description = ctx.match.trim();
+  note.cancelNoteCreation(owner);
+  if (!description) return calendar.beginEventCreation(owner);
+  calendar.cancelEventCreation(owner);
+  return addEventFromDescription(ctx, description);
+}, "Could not add the calendar event. Tap /add_event to try again."));
+
+bot.command("delete_event", (ctx) => executeCommand(ctx, () => {
+  cancelPendingInput(ctx);
+  return calendar.deleteEventCommand(ctx.match, ownerOf(ctx));
+}, "Could not complete that calendar action. Try /delete_event again."));
+
+bot.command("change_event", (ctx) => executeCommand(ctx, () => {
+  cancelPendingInput(ctx);
+  return calendar.changeEventCommand(ctx.match, ownerOf(ctx));
+}, "Could not complete that calendar action. Try /change_event again."));
+
+// 6. Inline button routing
 
 bot.on("callback_query", async (ctx, next) => {
   const data = ctx.callbackQuery.data;
-  const noteCallback = data?.startsWith("notes:");
-  const eventCallback = data?.startsWith("calendar:");
-  if (!noteCallback && !eventCallback) return next();
+  const isNote = data?.startsWith("notes:");
+  const isCalendar = data?.startsWith("calendar:");
+  if (!isNote && !isCalendar) return next();
 
-  try {
-    await ctx.answerCallbackQuery();
-    const owner = { chatId: ctx.chatId, userId: ctx.from?.id };
-    const result = noteCallback
-      ? await note.handleNoteCallback(data, owner)
-      : await calendar.handleEventCallback(data, owner);
-    await printNoteResult(ctx, result);
-  } catch (error) {
-    if (eventCallback) await reportCalendarError(ctx, error);
-    else await reportNoteError(ctx, error);
-  }
+  await ctx.answerCallbackQuery();
+  await executeCommand(ctx, () => isNote
+    ? note.handleNoteCallback(data, ownerOf(ctx))
+    : calendar.handleEventCallback(data, ownerOf(ctx)),
+  "Could not complete that action. Reopen the command and try again.");
 });
 
-bot.on("message", async (ctx) => {   //ctx = context
-  if (!ctx.message?.text) return; // Skip photos, stickers, and other non-text messages.
-  const owner = { chatId: ctx.chatId, userId: ctx.from?.id };
-  try {
-    const result = await calendar.handleCalendarInput(ctx.message.text, owner);
-    if (result) {
-      await printNoteResult(ctx, result);
-      return;
-    }
-  } catch (error) {
-    await reportCalendarError(ctx, error);
-    return;
-  }
-  const creatingNote = note.consumeNoteCreation(owner);
-  const creatingEvent = calendar.consumeEventCreation(owner);
+// 7. Text routing: calendar edits/day prompts → note creation → event creation → chat.
+
+bot.on("message", async (ctx) => {
+  const text = ctx.message?.text;
+  if (!text) return;
+  const owner = ownerOf(ctx);
+  let fallback = "Please try again in a moment.";
 
   try {
-    if (creatingNote) {
-      await createNoteFromInstructions(ctx, ctx.message.text);
-      return;
-    }
-    if (creatingEvent) {
-      await addEventFromDescription(ctx, ctx.message.text);
-      return;
-    }
-    await ctx.api.sendChatAction({
-          chat_id: ctx.message.chat.id,
-          action: "typing",
-        });
+    const calendarResult = await calendar.handleCalendarInput(text, owner);
+    if (calendarResult) return await printResult(ctx, calendarResult);
 
-    const response = await gemini.askAi(ctx.message.text);
-
-    const text = response.output_text || "I couldn't generate a reply.";
-
-    for (let i = 0; i < text.length; i += 4000) {
-      await ctx.reply({ text: text.slice(i, i + 4000) });
+    if (note.consumeNoteCreation(owner)) {
+      fallback = "Could not create the note. Tap /create to try again.";
+      return await printResult(ctx, await createNoteFromInstructions(ctx, text));
     }
+    if (calendar.consumeEventCreation(owner)) {
+      fallback = "Could not add the calendar event. Tap /add_event to try again.";
+      return await printResult(ctx, await addEventFromDescription(ctx, text));
+    }
+
+    await ctx.api.sendChatAction({ chat_id: ctx.chatId, action: "typing" });
+    const response = await gemini.askAi(text);
+    await replyText(ctx, response.output_text || "I couldn't generate a reply.");
   } catch (error) {
-    console.error(creatingNote ? "Create note failed:" : creatingEvent ? "Add event failed:" : "AI request failed:", error.message);
-    await ctx.reply({ text: creatingNote
-      ? "Could not create the note. Tap /create to try again."
-      : creatingEvent
-        ? "Could not add the calendar event. Tap /add_event to try again."
-        : "Please try again in a moment." });
+    await reportError(ctx, error, fallback);
   }
 });
 
 bot.catch((error) => console.error("Bot error:", error));
 
-// Publish the command menu Telegram shows when the user types '/'.
+// 8. Startup
+
 export async function registerBotCommands() {
-  return bot.api.setMyCommands({
-    commands: [
-      { command: "start", description: "Welcome message and shortcuts" },
-      { command: "help", description: "Explain all commands and examples" },
-      { command: "status", description: "Check the bot's uptime" },
-      { command: "create", description: "Start a note, then send your instructions" },
-      { command: "read", description: "Choose a note to read, or filter by title" },
-      { command: "delete", description: "Choose a note to delete, or filter by title" },
-      { command: "add_event", description: "Start an event, then send the date and details" },
-      { command: "delete_event", description: "Choose a day and an event to delete" },
-      { command: "change_event", description: "Choose an event and describe what to change" },
-    ],
-  });
+  return bot.api.setMyCommands({ commands: COMMANDS });
 }
 
 export async function runBot() {

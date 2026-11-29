@@ -37,6 +37,7 @@ test("add_event creates only available events and replies with conflicts or erro
       const queries = [];
       const aiRequests = [];
       const loggedErrors = [];
+      let aiReplyOverride;
       console.error = (...args) => loggedErrors.push(args.join(" "));
 
       // Replace only the Google transport. The actual calendar logic and Gemini
@@ -63,11 +64,11 @@ test("add_event creates only available events and replies with conflicts or erro
         const body = await request.json();
         aiRequests.push(body);
         const fence = String.fromCharCode(96).repeat(3);
-        const replyText = body.input.startsWith("For given details")
+        const replyText = aiReplyOverride ?? (body.input.startsWith("For given details")
           ? fence + "json\\n" + JSON.stringify(proposed) + "\\n" + fence
           : body.input.startsWith("Format as a Markdown note")
             ? "# Saved note\\n\\nA Markdown note."
-            : "Chat reply";
+            : "Chat reply");
         return new Response(JSON.stringify({
           id: "test-event-proposal", object: "interaction", status: "completed",
           model: body.model, created: "2026-11-28T12:00:00Z",
@@ -151,8 +152,8 @@ test("add_event creates only available events and replies with conflicts or erro
       assert.deepEqual(inserts[0], proposed);
       assert.match(aiRequests[0].input, /Dentist tomorrow at 10:00 for one hour/);
       assert.equal(notes.consumeNoteCreation({ chatId: 77, userId: 7 }), false);
-      assert.equal(queries[0].requestBody.timeMin, "2026-12-01T00:00:00+01:00");
-      assert.equal(queries[0].requestBody.timeMax, "2026-12-01T23:59:59.999+01:00");
+      assert.equal(queries[0].requestBody.timeMin, "2026-11-30T23:00:00.000Z");
+      assert.equal(queries[0].requestBody.timeMax, "2026-12-01T23:00:00.000Z");
 
       busy = [{ start: "2026-12-01T10:30:00+01:00", end: "2026-12-01T12:00:00+01:00" }];
       const conflict = (await send("/add_event Dentist at 10:00"))[0].text;
@@ -168,7 +169,7 @@ test("add_event creates only available events and replies with conflicts or erro
       proposed.requestBody.start.dateTime = "2026-12-01T23:00:00+01:00";
       proposed.requestBody.end.dateTime = "2026-12-02T01:00:00+01:00";
       assert.equal((await send("/add_event Overnight event"))[0].text, "Completed.");
-      assert.equal(queries.at(-1).requestBody.timeMax, "2026-12-02T23:59:59.999+01:00");
+      assert.equal(queries.at(-1).requestBody.timeMax, "2026-12-02T23:00:00.000Z");
       assert.equal(inserts.length, 2);
 
       proposed.requestBody.end.dateTime = "2026-12-01T22:00:00+01:00";
@@ -240,6 +241,16 @@ test("add_event creates only available events and replies with conflicts or erro
       } finally {
         Date.now = realNow;
       }
+
+      const beforeBadJson = inserts.length;
+      aiReplyOverride = "To convert your description, provide a date.";
+      const invalidJsonReply = (await send("/add_event Meet a friend"))[0].text;
+      assert.ok(invalidJsonReply.includes("valid calendar data"));
+      assert.ok(!invalidJsonReply.includes("Unexpected token"));
+      assert.equal(inserts.length, beforeBadJson);
+      aiReplyOverride = JSON.stringify({ calendarId: "primary", requestBody: null, question: "Which day and start time should I use?" });
+      assert.ok((await send("/add_event Meet a friend"))[0].text.includes("Which day and start time"));
+      assert.equal(inserts.length, beforeBadJson);
     `;
 
     await execFileAsync(process.execPath, ["--experimental-test-module-mocks", "--input-type=module", "-e", script], {

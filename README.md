@@ -11,14 +11,29 @@ See **[the complete function-level flow diagrams](docs/FLOW.md)** for every
 named application and firmware function, command routing, and button callbacks.
 
 - `bot.js` receives commands and sends the returned messages to Telegram.
+- `bot-messages.js` contains the command menu, welcome text, and help text.
 - `note.js` parses note actions, manages files/database metadata and clickable
   selection state, and returns reply objects. It does not call Telegram.
 - `fs.js` reads, writes, and deletes `.md` files in `notes/`.
-- `gemini.js` calls the Gemini API for chat replies and Markdown note generation.
+- `gemini.js` sends AI requests and returns raw responses. Calendar requests
+  specify JSON schemas instead of relying only on a text prompt.
 - `calendar.js` lists, creates, deletes, and edits Google Calendar events, and
-  manages the calendar selection/input flows.
+  owns calendar JSON parsing, date/time validation, free-gap calculations,
+  and calendar selection/input flows.
 - `server.js` starts the HTTP endpoint and Telegram polling.
 - The ESP32 fetches event JSON over Wi-Fi and draws the countdown on the OLED.
+
+### Readable code layout
+
+`bot.js` is organized as setup/access control → shared reply helpers → basic
+commands → note commands → calendar commands → button routing → text routing
+→ startup. Commands delegate work and print the results. `executeCommand()`
+shares error handling, and `replyText()` shares Telegram message chunking.
+
+`calendar.js` is organized as configuration → display/event creation → guided
+creation state → parsing/date calculations → Google reads/deletes/updates →
+menu presentation → command/menu transitions. Calendar parsing and calculations
+are kept there rather than spread between the bot and AI request code.
 
 ## Requirements
 
@@ -89,8 +104,8 @@ controls Telegram access; it does not restrict the HTTP `/next` endpoint.
 
 **Gemini:** create a key in [Google AI Studio](https://aistudio.google.com/apikey).
 The current code requests `gemini-3.5-flash-lite`. Model access and usage limits
-depend on your Google project. To change the model, edit both requests in
-`app/gemini.js`.
+depend on your Google project. To change the model, edit the `MODEL` constant
+in `app/gemini.js`.
 
 **Google Calendar:** in Google Cloud, enable the Google Calendar API and create
 a **Desktop app** OAuth client. If the consent screen is External/Testing, add
@@ -200,6 +215,12 @@ input. `/start`, `/read`, and `/delete` leave either input mode. Old Back button
 cannot cancel newer prompts. The direct `/add_event <description>` shortcut
 remains available.
 
+Calendar AI responses are requested as structured JSON. `calendar.js` parses
+and validates that response before any calendar write. If details are missing,
+the bot shows the AI's question; reopen `/add_event` with the complete details.
+Malformed or empty responses receive a readable error instead of a raw
+`JSON.parse()` exception. The same structured-output parsing applies to edits.
+
 ### Deleting and changing calendar events
 
 Use `YYYY-MM-DD`, `today`, or `tomorrow` for the day. Calendar day boundaries
@@ -243,10 +264,11 @@ DeskNest/
 ├── app/
 │   ├── server.js              # Main startup and GET /next
 │   ├── bot.js                 # Telegram handlers and reply rendering
+│   ├── bot-messages.js        # Command descriptions, welcome text, help
 │   ├── gemini.js              # AI requests
 │   ├── note.js                # Notes, metadata, plain text, title selection
 │   ├── fs.js                  # Markdown file operations
-│   ├── calendar.js            # Calendar request and formatting
+│   ├── calendar.js            # Calendar parsing, validation, calculations, actions
 │   └── authorize.mjs          # One-time OAuth authorization
 ├── notes/                     # Markdown contents
 ├── desknest.db                # SQLite note metadata

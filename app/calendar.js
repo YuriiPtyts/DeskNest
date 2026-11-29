@@ -3,6 +3,8 @@ import * as google from "googleapis/build/src/apis/calendar/index.js";
 import * as gemini from "./gemini.js";
 import { randomBytes } from "node:crypto";
 
+// 1. Configuration and Google client
+
 const auth = new google.auth.OAuth2(
   process.env.GOOGLE_CLIENT_ID,     // Identifies your app
   process.env.GOOGLE_CLIENT_SECRET, // Authenticates your app
@@ -27,6 +29,51 @@ const EVENT_FIELDS = {
   description: "Description",
   location: "Location",
 };
+
+// 2. Public calendar operations
+
+export async function getCalendarData() {
+  try {
+    const { data } = await calendar.events.list({
+      calendarId: "primary",
+      timeMin: new Date().toISOString(),
+      singleEvents: true,
+      orderBy: "startTime",
+      maxResults: 1,
+    });
+    const event = data.items[0];
+    const start = Date.parse(event.start.dateTime);
+    const end = Date.parse(event.end.dateTime);
+    return {
+      title: event.summary,
+      startsAt: start,
+      endsAt: end,
+      timeLabel: `${formatTime(start)} - ${formatTime(end)}`,
+      current: Date.now() >= start && Date.now() < end,
+    };
+  } catch (error) {
+    console.error("Calendar request failed:", error.message);
+    process.exitCode = 1;
+  }
+}
+
+export async function addNewEvent(message) {
+  const response = await gemini.createNewCalendarEvent(message, getCalendarContext());
+  const event = parseGeneratedEvent(response);
+  const range = eventDayRange(event.requestBody);
+  const { free } = await checkFreeBusyTime(range.timeMin, range.timeMax);
+
+  if (!checkGap(event.requestBody.start.dateTime, event.requestBody.end.dateTime, free)) {
+    const gaps = parseGaps(free);
+    return gaps
+      ? `That time is already booked. Choose another time from these gaps:\n${gaps}`
+      : "That time is already booked. No free gaps were found for those dates.";
+  }
+  await calendar.events.insert(event);
+  return "Completed.";
+}
+
+// 3. Guided creation state
 
 function eventCreationKey(owner) {
   return `${owner.chatId}:${owner.userId}`;
@@ -95,6 +142,65 @@ function storeEventPrompt(owner, pending) {
   pendingEvents.set(eventCreationKey(owner), pending);
 }
 
+// 4. Calendar parsing, dates, validation, and calculations
+
+function calendarDataError(message = "AI did not return valid calendar data. Please include the event title, date, start time, and duration.") {
+  return Object.assign(new Error(message), { code: "INVALID_CALENDAR_JSON" });
+}
+
+function parseCalendarJson(response) {
+  const text = typeof response === "string" ? response : response?.output_text;
+  if (typeof text !== "string" || !text.trim()) throw calendarDataError();
+  const cleaned = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  let parsed;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch {
+    throw calendarDataError();
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw calendarDataError();
+  if (typeof parsed.question === "string" && parsed.question.trim()) {
+    throw Object.assign(new Error(parsed.question.trim().slice(0, 400)), { code: "EVENT_DETAILS_REQUIRED" });
+  }
+  const { question, ...data } = parsed;
+  return data;
+}
+
+function parseGeneratedEvent(response) {
+  const data = parseCalendarJson(response);
+  const body = data.requestBody;
+  if (data.calendarId !== "primary" || !body || Array.isArray(body) ||
+      typeof body.summary !== "string" || !body.summary.trim() ||
+      typeof body.start?.dateTime !== "string" || typeof body.end?.dateTime !== "string") {
+    throw calendarDataError();
+  }
+  let times;
+  try {
+    times = validateEventPatch("time", body, {});
+  } catch {
+    throw calendarDataError("The generated event needs valid start/end times with timezone offsets.");
+  }
+  const requestBody = { summary: body.summary, ...times };
+  for (const field of ["description", "location"]) {
+    if (body[field] !== undefined) {
+      if (typeof body[field] !== "string") throw calendarDataError();
+      requestBody[field] = body[field];
+    }
+  }
+  return { calendarId: "primary", requestBody };
+}
+
+function getCalendarContext() {
+  const now = Date.now();
+  return { timeZone: CALENDAR_TIME_ZONE, now: new Date(now).toISOString(), localDate: localCalendarDate(now) };
+}
+
+function formatTime(timestamp, timeZone) {
+  return new Intl.DateTimeFormat("en-GB", {
+    hour: "2-digit", minute: "2-digit", timeZone,
+  }).format(new Date(timestamp));
+}
+
 function localCalendarDate(timestamp) {
   const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: CALENDAR_TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit",
@@ -144,6 +250,63 @@ function calendarDayRange(input) {
   const next = new Date(`${day}T00:00:00Z`);
   next.setUTCDate(next.getUTCDate() + 1);
   return { day, timeMin: zonedDayStart(day), timeMax: zonedDayStart(next.toISOString().slice(0, 10)) };
+}
+
+function eventDayRange(event) {
+  const interval = eventInterval(event);
+  const firstDay = calendarDayRange(localCalendarDate(interval.start));
+  const lastDay = calendarDayRange(localCalendarDate(interval.end - 1));
+  return { timeMin: firstDay.timeMin, timeMax: lastDay.timeMax };
+}
+
+function calculateFreeGaps(busy, timeMin, timeMax) {
+  const rangeStart = Date.parse(timeMin);
+  const rangeEnd = Date.parse(timeMax);
+  if (!Number.isFinite(rangeStart) || !Number.isFinite(rangeEnd) || rangeEnd <= rangeStart) {
+    throw new Error("The availability range must end after it starts.");
+  }
+  const free = [];
+  let cursor = rangeStart;
+  const addGap = (start, end) => free.push({
+    start: new Date(start).toISOString(), end: new Date(end).toISOString(), minutes: (end - start) / 60000,
+  });
+  const sorted = [...busy].sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+  for (const event of sorted) {
+    const start = Math.max(rangeStart, Math.min(Date.parse(event.start), rangeEnd));
+    const end = Math.max(rangeStart, Math.min(Date.parse(event.end), rangeEnd));
+    if (start > cursor) addGap(cursor, start);
+    cursor = Math.max(cursor, end);
+  }
+  if (cursor < rangeEnd) addGap(cursor, rangeEnd);
+  return free;
+}
+
+function checkGap(eventStartDate, eventEndDate, free) {
+  const start = Date.parse(eventStartDate);
+  const end = Date.parse(eventEndDate);
+  return end > start && free.some((gap) => start >= Date.parse(gap.start) && end <= Date.parse(gap.end));
+}
+
+function parseGaps(free) {
+  const dateFormat = new Intl.DateTimeFormat("en-GB", { timeZone: CALENDAR_TIME_ZONE });
+  return free.map((gap) => {
+    const startDay = dateFormat.format(new Date(gap.start));
+    const endDay = dateFormat.format(new Date(gap.end));
+    const from = formatTime(gap.start, CALENDAR_TIME_ZONE);
+    const to = formatTime(gap.end, CALENDAR_TIME_ZONE);
+    return `${startDay} ${from} - ${startDay === endDay ? "" : endDay + " "}${to}`;
+  }).join("\n");
+}
+
+// 5. Google reads, deletes, and validated updates
+
+async function checkFreeBusyTime(timeMin, timeMax) {
+  const { data } = await calendar.freebusy.query({
+    requestBody: { timeMin, timeMax, timeZone: CALENDAR_TIME_ZONE, items: [{ id: "primary" }] },
+  });
+  const result = data.calendars?.primary;
+  if (result?.errors?.length || !Array.isArray(result?.busy)) throw new Error("Could not read calendar availability.");
+  return { busy: result.busy, free: calculateFreeGaps(result.busy, timeMin, timeMax) };
 }
 
 async function fetchCalendarEvents(timeMin, timeMax) {
@@ -220,7 +383,8 @@ function validateEventPatch(field, proposal, current) {
 export async function changeCalendarEvent(eventId, field, description) {
   if (!Object.hasOwn(EVENT_FIELDS, field)) throw new Error("Unknown event field.");
   const { data: current } = await calendar.events.get({ calendarId: "primary", eventId });
-  const proposal = await gemini.createCalendarEventPatch(current, field, description);
+  const response = await gemini.createCalendarEventPatch(current, field, description, getCalendarContext());
+  const proposal = parseCalendarJson(response);
   const patch = validateEventPatch(field, proposal, current);
   if (field === "time") {
     const interval = eventInterval(patch);
@@ -251,15 +415,15 @@ export async function changeCalendarEvent(eventId, field, description) {
   return { ...current, ...updated };
 }
 
+// 6. Event menu presentation
+
 function shortEventTitle(event) {
   const characters = Array.from((event.summary || "Untitled event").replace(/\s+/g, " "));
   return characters.length > 38 ? characters.slice(0, 37).join("") + "…" : characters.join("");
 }
 
 function eventButtonLabel(event, index) {
-  const time = (value) => new Intl.DateTimeFormat("en-GB", {
-    timeZone: CALENDAR_TIME_ZONE, hour: "2-digit", minute: "2-digit",
-  }).format(new Date(value));
+  const time = (value) => formatTime(value, CALENDAR_TIME_ZONE);
   const day = (value) => new Intl.DateTimeFormat("en-GB", {
     timeZone: CALENDAR_TIME_ZONE, day: "2-digit", month: "2-digit",
   }).format(new Date(value));
@@ -320,6 +484,8 @@ function buildEventChangePrompt(session, error = "") {
   return { text: `${error ? error + "\n\n" : ""}Describe the new ${EVENT_FIELDS[session.field].toLowerCase()} for “${shortEventTitle(event)}”.\nAI will format your instructions as an event update.`,
     reply_markup: { inline_keyboard: [[managerButton(session, "‹ Back", "back")]] } };
 }
+
+// 7. Command input and event menu transitions
 
 async function openEventManager(action, input, owner) {
   const session = { kind: "manage", token: randomBytes(6).toString("hex"), action, owner,
@@ -383,7 +549,7 @@ export async function handleCalendarInput(input, owner) {
         session.events[session.selected] = null;
         return { messages: [{ text: "That event no longer exists." }, buildEventList(session)] };
       }
-      const message = error.code === "EVENT_CONFLICT" ? error.message
+      const message = ["EVENT_CONFLICT", "EVENT_DETAILS_REQUIRED", "INVALID_CALENDAR_JSON"].includes(error.code) ? error.message
         : Number(error.code ?? error.status) === 412
           ? "The event changed while editing. Tap Back and select it again."
           : "Could not apply that change. Send clearer instructions, or tap Back.";
@@ -455,203 +621,3 @@ async function handleEventManagerCallback(data, owner) {
     session.busy = false;
   }
 }
-
-export async function getCalendarData() {
-  try {
-    // Request the earliest event that has not ended, including one in progress.
-    // Wait for the response and extract its data property.
-    const { data } = await calendar.events.list({
-      calendarId: "primary", // Use the signed-in account's primary calendar.
-      timeMin: new Date().toISOString(), // Only include events ending after now.
-      singleEvents: true, // Expand recurring events into individual occurrences.
-      orderBy: "startTime", // Sort by start time, earliest first.
-      maxResults: 1, // Return at most one event.
-    });
-
-    const dataparse = data.items[0];
-
-    const formatTime = (timestamp) =>
-      new Date(timestamp).toLocaleTimeString("en-GB", {
-        hour: "2-digit",
-        minute: "2-digit",
-      });
-
-
-    const now = Date.now();
-    const start = new Date(dataparse.start.dateTime).getTime();
-    const end = new Date(dataparse.end.dateTime).getTime();
-
-    const shortdata = {
-        "title": dataparse.summary,
-        "startsAt": start,
-        "endsAt": end,
-        "timeLabel": `${formatTime(start)} - ${formatTime(end)}`,
-        "current": now >= start && now < end
-    };
-
-    return shortdata;
-
-  } catch (error) {
-    // Print the error and mark the process as unsuccessful when it finishes.
-    console.error("Calendar request failed:", error.message);
-    process.exitCode = 1;
-  }
-}
-
-
-//calendar.events.list()
-// calendar.events.get()
-// calendar.events.insert()
-// calendar.events.patch()
-// calendar.events.delete()
-// 
-// ask ai to add event for some topic it must check given time if its available
-// then if available create event at this time. Otherwise respond with proposition
-// of time gap that available
-export async function addNewEvent(message) {
-  try{
-    const response = await gemini.createNewCalendarEvent(message);
-    const startProposed = response.requestBody?.start?.dateTime;
-    const endProposed = response.requestBody?.end?.dateTime;
-    if (typeof startProposed !== "string" || typeof endProposed !== "string" ||
-        !Number.isFinite(Date.parse(startProposed)) || !Number.isFinite(Date.parse(endProposed)) ||
-        Date.parse(endProposed) <= Date.parse(startProposed)) {
-      throw new Error("The generated event needs a valid start and a later end time.");
-    }
-
-    const date = startProposed.split("T")[0];
-    const offset = startProposed.match(/(Z|[+-]\d{2}:\d{2})$/)?.[0];
-    const endDate = endProposed.split("T")[0];
-    const endOffset = endProposed.match(/(Z|[+-]\d{2}:\d{2})$/)?.[0];
-    if (!offset || !endOffset) {
-      throw new Error("The generated event times must include timezone offsets.");
-    }
-    
-    const startOfDay = `${date}T00:00:00${offset}`;
-    const endOfDay = `${endDate}T23:59:59.999${endOffset}`;
-    
-    const {free, busy} = await checkFreeBusyTime(startOfDay, endOfDay);
-    
-    if(!await checkGap(startProposed, endProposed, free)){
-      const gaps = parseGaps(free);
-      return gaps
-        ? `That time is already booked. Choose another time from these gaps:\n${gaps}`
-        : "That time is already booked. No free gaps were found for those dates.";
-    }
-
-    
-    
-    const { data: event } = await calendar.events.insert(response);
-    
-    return "Completed.";
-  }catch(error){
-    console.error("Calendar insert failed:", error.message);
-    throw error;
-  }
-}
-
-async function checkFreeBusyTime(timeMin, timeMax) {
-  const { data } = await calendar.freebusy.query({
-    requestBody: {
-      timeMin,
-      timeMax,
-      timeZone: "Europe/Warsaw",
-      items: [{ id: "primary" }],
-    },
-  });
-
-  const result = data.calendars?.primary;
-
-  if (result?.errors?.length || !Array.isArray(result?.busy)) {
-    throw new Error("Could not read calendar availability.");
-  }
-
-  const busy = result.busy;
-  const free = [];
-  const rangeEnd = Date.parse(timeMax);
-  let cursor = Date.parse(timeMin);
-
-  const addGap = (start, end) => {
-    free.push({
-      start: new Date(start).toISOString(),
-      end: new Date(end).toISOString(),
-      minutes: (end - start) / 60000,
-    });
-  };
-
-  const sorted = [...busy].sort(
-    (a, b) => Date.parse(a.start) - Date.parse(b.start),
-  );
-
-  for (const event of sorted) {
-    const start = Math.min(Date.parse(event.start), rangeEnd);
-    const end = Math.min(Date.parse(event.end), rangeEnd);
-
-    if (start > cursor) addGap(cursor, start);
-
-    // Overlapping events must not move the cursor backward.
-    cursor = Math.max(cursor, end);
-  }
-
-  if (cursor < rangeEnd) addGap(cursor, rangeEnd);
-
-  return { free, busy };
-}
-
-async function checkGap(eventStartDate, eventEndDate, free){
-  // Date.parse() to turn a date string into a number of milliseconds, so we can compare times correctly
-  const start = Date.parse(eventStartDate);
-  const end = Date.parse(eventEndDate);
-  
-  const fits = end > start && free.some((gap) => {
-    const gapStart = Date.parse(gap.start);
-    const gapEnd = Date.parse(gap.end);
-  
-    return start >= gapStart && end <= gapEnd;
-  });
-  
-  // console.log(fits); // true or false
-  return fits;
-}
-
-function parseGaps(free){
-  const dateFormat = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Europe/Warsaw",
-  });
-  
-  const timeFormat = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Europe/Warsaw",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-  
-  const text = free.map((gap) => {
-    const start = new Date(gap.start);
-    const end = new Date(gap.end);
-  
-    const date = dateFormat.format(start);
-    const from = timeFormat.format(start);
-    const to = timeFormat.format(end);
-  
-    return `${date} ${from} - ${to}`;
-  }).join("\n");
-
-  return text;
-  }
-
-
-// const { data } = await calendar.events.list({
-//   calendarId: "primary", // Use the signed-in account's primary calendar.
-//   timeMin: new Date().toISOString(), // Only include events ending after now.
-//   singleEvents: true, // Expand recurring events into individual occurrences.
-//   orderBy: "startTime", // Sort by start time, earliest first.
-//   maxResults: 1, // Return at most one event.
-// });
-// console.log(data);
-
-// const { free, busy } = await checkFreeBusyTime(
-//   "2026-12-01T09:00:00+01:00",
-//   "2026-12-01T18:00:00+01:00",
-// );
-
-// console.log(free, busy);

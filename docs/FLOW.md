@@ -13,7 +13,7 @@ flowchart TD
     INIT --> KEY["Register SQLite note_title() → normalizeTitle() → lowercase"]
     KEY --> GET["calendar.getCalendarData() — awaited once"]
     GET --> GOOGLE["calendar.events.list(): primary; timeMin=now; limit=1"]
-    GOOGLE --> TIMES["Nested formatTime() formats start/end"]
+    GOOGLE --> TIMES["calendar.formatTime() formats start/end"]
     TIMES --> DATA["Return title, startsAt, endsAt, timeLabel, current"]
     GET -->|"request/format error"| ERR["Log error; set exitCode=1; return undefined"]
     DATA --> SNAPSHOT["server.js stores const data"]
@@ -73,10 +73,10 @@ flowchart TD
     READ --> RESULT["Return messages and optional edit payload"]
     DELETE --> RESULT
     CALLBACK --> RESULT
-    RESULT --> PRINT["bot.printNoteResult(ctx, result)"]
+    RESULT --> PRINT["bot.printResult(ctx, result)"]
     PRINT --> REPLY["ctx.reply() for each message"]
     PRINT --> EDIT["ctx.editMessageText() for a refreshed picker"]
-    READ -.->|"error"| NOTEERR["bot.reportNoteError(ctx, error) → reply"]
+    READ -.->|"error"| NOTEERR["bot.reportError(ctx, error, fallback) → reply"]
     DELETE -.->|"error"| NOTEERR
     CALLBACK -.->|"error"| NOTEERR
     ROUTE -->|"ordinary text"| MANAGERINPUT["calendar.handleCalendarInput(text, owner)"]
@@ -93,7 +93,8 @@ flowchart TD
 The `ctx` object stays in `bot.js`. Note functions receive strings and ownership
 data (`chatId`, `userId`) and return reply data. They do not start polling or
 send Telegram messages themselves. `/create` and normal chat have their own
-error replies; note command failures go through `reportNoteError()`.
+error replies. `executeCommand()` handles command errors through `reportError()`;
+`printResult()` and `replyText()` handle message transport and chunking.
 The first `bot.use()` middleware checks the sender's numeric user ID before
 any command, AI message, or callback handler. An empty allowlist denies everyone.
 Guided creation is keyed by `creationKey(owner)` (user + chat). A prompt is
@@ -264,12 +265,12 @@ flowchart TD
     BACK --> CANCEL["cancelEventCreation(owner, token) → return menu edit"]
     GENERATOR --> ADD["calendar.addNewEvent(message)"]
     ADD --> GENERATE["gemini.createNewCalendarEvent(message)"]
-    GENERATE --> JSON["Strip Markdown fences; JSON.parse() event parameters"]
+    GENERATE --> JSON["calendar.parseGeneratedEvent() → parseCalendarJson(): decode and validate structured JSON"]
     JSON --> DATES["Read requestBody.start/end.dateTime; validate times"]
     DATES --> QUERY["checkFreeBusyTime(start day, end day)"]
     QUERY --> API["calendar.freebusy.query()"]
-    API --> GAPS["Sort busy intervals; addGap() builds free intervals"]
-    GAPS --> FITS{"await checkGap(start, end, free)?"}
+    API --> GAPS["calculateFreeGaps(): sort/merge busy intervals; addGap() builds gaps"]
+    GAPS --> FITS{"checkGap(start, end, free)?"}
     FITS -->|"yes"| INSERT["calendar.events.insert(parameters)"]
     INSERT --> DONE["Return Completed."]
     FITS -->|"no"| FORMAT["parseGaps(free)"]
@@ -279,7 +280,13 @@ flowchart TD
     ADD -.->|"failure"| ERROR["Rethrow; bot command sends a failure reply"]
 ```
 
-The availability query spans all dates touched by the proposed event. Gap
+`getCalendarContext()` supplies local date, timezone, and current timestamp to
+Gemini. `gemini.js` defines the response schema and returns the raw response;
+all decoding and validation happen in `calendar.js`. `parseCalendarJson()`
+handles empty/prose/invalid responses and optional clarification questions.
+`parseGeneratedEvent()` builds validated Google insert parameters. The
+availability query spans whole local days with exclusive next-midnight ends,
+including DST changes, through `eventDayRange()`. Gap
 formatting uses `Europe/Warsaw`. The operation returns a string for the bot to
 send. It does not update `server.js`'s startup-only `/next` snapshot.
 
@@ -305,8 +312,9 @@ flowchart TD
     FIELD --> ASK["buildEventChangePrompt()"]
     ASK --> TEXT["handleCalendarInput(): new instructions"]
     TEXT --> UPDATE["changeCalendarEvent(id, field, description)"]
-    UPDATE --> AI["gemini.createCalendarEventPatch() → JSON.parse()"]
-    AI --> VALIDATE["validateEventPatch(): retain only the selected field"]
+    UPDATE --> AI["gemini.createCalendarEventPatch(): request structured response"]
+    AI --> PARSE["calendar.parseCalendarJson(): decode JSON or clarification"]
+    PARSE --> VALIDATE["validateEventPatch(): retain only the selected field"]
     VALIDATE -->|"time changed"| BUSY["eventInterval() + fetchCalendarEvents(): exclude current event / transparent events"]
     BUSY -->|"conflict"| RETRY["Return retry prompt with Back"]
     BUSY -->|"free"| PATCH["events.patch(), with If-Match when an ETag exists"]
@@ -335,11 +343,15 @@ the `app.listen()` callback. No named functions are declared in this file.
 | --- | --- |
 | `registerBotCommands()` | Publish command descriptions for Telegram's slash-command menu. |
 | `runBot()` | Register the command menu, then start the Telegram runner. |
-| `printNoteResult()` | Send returned messages and edit a returned picker. |
-| `reportNoteError()` | Convert note-action errors into a chat reply. |
+| `authorizeUser()` | Enforce the allowlist before any handlers run. |
+| `ownerOf()` | Extract the sender/chat identifiers passed to note/calendar functions. |
+| `cancelPendingInput()` | Leave both note and calendar input modes. |
+| `replyText()` | Send long text in Unicode-safe Telegram-sized chunks. |
+| `printResult()` | Send a string or returned messages and optional picker edit. |
+| `reportError()` | Convert module errors, missing details, and permissions into readable replies. |
+| `executeCommand()` | Run a command action, print its result, and handle its errors. |
 | `createNoteFromInstructions()` | Generate Markdown, save the note, and reply with its title/path. |
 | `addEventFromDescription()` | Call event creation and send its success/conflict response. |
-| `reportCalendarError()` | Log calendar failures and return a user-facing error reply. |
 | First `bot.use()` middleware | Enforce the Telegram user allowlist before routing any updates. |
 | `/start`, `/help`, `/status` handlers | Welcome, command guide, uptime. |
 | `/create` handler | Start a guided prompt or generate a note from supplied instructions. |
@@ -356,17 +368,30 @@ the `app.listen()` callback. No named functions are declared in this file.
 | --- | --- |
 | `askAi()` | Request a plain-text chat answer. |
 | `makeNoteWithAi()` | Request a Markdown note matching the user's instructions. |
-| `createNewCalendarEvent()` | Generate event parameters and parse the JSON from Gemini's reply. |
-| `createCalendarEventPatch()` | Convert instructions for one selected field into a JSON update. |
+| `createNewCalendarEvent()` | Request schema-constrained event JSON and return the raw response. |
+| `createCalendarEventPatch()` | Request schema-constrained data for one field and return the raw response. |
+| `jsonResponseFormat()` | Build the Interactions API's JSON-schema response format. |
+| `timedBoundarySchema()` | Describe a timed start/end object in the AI response contract. |
+
+### `app/bot-messages.js`
+
+Constants only: `COMMANDS`, `WELCOME_TEXT`, and `HELP_TEXT`. No request handling,
+calendar parsing, or date calculations live here.
 
 ### `app/calendar.js`
 
 | Function | Responsibility |
 | --- | --- |
 | `getCalendarData()` | Fetch and format the earliest event that has not ended. |
-| `formatTime()` | Nested helper formatting a timestamp as local hours/minutes. |
+| `formatTime()` | Format a timestamp as hours/minutes in the requested or server timezone. |
 | `addNewEvent()` | Generate parameters, check gaps, insert an available event, or return alternatives. |
 | `checkFreeBusyTime()` | Fetch busy periods and calculate free gaps in the requested date range. |
+| `calendarDataError()` | Construct the readable invalid-calendar-data error. |
+| `parseCalendarJson()` | Decode raw AI JSON, strip optional fences, reject prose, and surface clarification questions. |
+| `parseGeneratedEvent()` | Validate generated insert fields and construct primary-calendar parameters. |
+| `getCalendarContext()` | Calculate current UTC time and local date for AI requests. |
+| `eventDayRange()` | Resolve the complete local days covered by an event. |
+| `calculateFreeGaps()` | Clip, sort, and merge busy intervals to find free gaps. |
 | `addGap()` | Nested helper adding a free interval with its duration in minutes. |
 | `checkGap()` | Check that the proposed event fits entirely inside one free gap. |
 | `parseGaps()` | Format free intervals into date/from/to lines in Warsaw time. |
