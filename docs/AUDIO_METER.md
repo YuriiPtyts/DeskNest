@@ -98,6 +98,8 @@ after the token is configured.
 
 Allow **DeskNest Audio Meter** in **System Settings → Privacy & Security →
 Screen & System Audio Recording**. The wording depends on macOS version.
+On first use, select **VU → Start / retry capture** to request access. Automatic
+launch does not repeatedly show a permission prompt when access is missing.
 If asked to quit/reopen the app, do so. Otherwise use Start/retry capture after
 granting permission. Then play music or another app's audio.
 
@@ -108,6 +110,31 @@ after the Mac sleeps or recording permission changes.
 
 The helper reports every 50 ms by default. Change `reportIntervalMs` in its
 private configuration (50–500 ms), then quit and reopen the app to apply it.
+Changing this interval or server sensitivity does not require rebuilding.
+
+#### Permission is enabled but the helper still asks
+
+An ad-hoc-signed local build is identified by its exact binary signature.
+Rebuilding can leave an older signature in macOS's permission record, even
+when Settings shows the app as enabled. Quit the helper, then reset only its
+screen/audio-capture permission and reopen the installed copy:
+
+```sh
+tccutil reset ScreenCapture com.desknest.audio-meter
+open "$HOME/Applications/DeskNest Audio Meter.app"
+```
+
+Choose **VU → Start / retry capture**, allow access once, and quit/reopen if
+macOS requests it. Other applications' recording permissions are unaffected.
+The installer stops the running helper and replaces its bundle with fresh
+files, rather than overwriting a running signed executable.
+
+If you have a code-signing certificate, set `DESKNEST_CODESIGN_IDENTITY` when
+building to use a consistent signing identity across updates:
+
+```sh
+DESKNEST_CODESIGN_IDENTITY="YOUR_CODE_SIGNING_IDENTITY" npm run audio:build
+```
 
 Build without configuring credentials:
 

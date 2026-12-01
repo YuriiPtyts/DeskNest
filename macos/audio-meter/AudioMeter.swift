@@ -117,7 +117,7 @@ final class AudioMeterApp: NSObject, NSApplicationDelegate, SCStreamDelegate {
         Task { await startCapture() }
     }
 
-    @objc private func startTapped() { Task { await startCapture() } }
+    @objc private func startTapped() { Task { await startCapture(requestPermission: true) } }
     @objc private func stopTapped() { Task { await stopCapture() } }
     @objc private func quit() { NSApplication.shared.terminate(nil) }
     @objc private func openConfiguration() { NSWorkspace.shared.open(configurationURL) }
@@ -125,7 +125,7 @@ final class AudioMeterApp: NSObject, NSApplicationDelegate, SCStreamDelegate {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
     }
 
-    private func startCapture() async {
+    private func startCapture(requestPermission: Bool = false) async {
         guard !starting, stream == nil else { return }
         starting = true
         generation += 1
@@ -138,9 +138,10 @@ final class AudioMeterApp: NSObject, NSApplicationDelegate, SCStreamDelegate {
             }
             configuration = config
             if !CGPreflightScreenCaptureAccess() {
-                _ = CGRequestScreenCaptureAccess()
+                // Ask only after an explicit menu action, never on every launch.
+                if requestPermission { _ = CGRequestScreenCaptureAccess() }
                 guard CGPreflightScreenCaptureAccess() else {
-                    infoItem.title = "Allow recording in System Settings, then retry"
+                    infoItem.title = "Enable recording access, then quit and reopen this app"
                     statusItem.button?.title = "VU permission"
                     return
                 }
