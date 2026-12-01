@@ -22,7 +22,7 @@ const pendingEvents = new Map();
 const eventManagers = new Map();
 const EVENT_PROMPT_LIFETIME = 30 * 60 * 1000;
 const MAX_EVENT_PROMPTS = 100;
-const CALENDAR_TIME_ZONE = "Europe/Warsaw";
+const CALENDAR_TIME_ZONE = process.env.CALENDAR_TIME_ZONE ?? "Europe/Warsaw";
 const EVENT_FIELDS = {
   summary: "Title",
   time: "Date and time",
@@ -195,7 +195,7 @@ function getCalendarContext() {
   return { timeZone: CALENDAR_TIME_ZONE, now: new Date(now).toISOString(), localDate: localCalendarDate(now) };
 }
 
-function formatTime(timestamp, timeZone) {
+function formatTime(timestamp, timeZone = CALENDAR_TIME_ZONE) {
   return new Intl.DateTimeFormat("en-GB", {
     hour: "2-digit", minute: "2-digit", timeZone,
   }).format(new Date(timestamp));

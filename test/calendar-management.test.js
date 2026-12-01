@@ -289,7 +289,7 @@ test("day-based event menus delete selected occurrences and apply AI-selected fi
     `;
     await execFileAsync(process.execPath, ["--experimental-test-module-mocks", "--input-type=module", "-e", script], {
       cwd: directory,
-      env: { ...process.env, TELEGRAM_BOT_TOKEN: "123456:test-token", GEMINI_API_KEY: "test-key", ALLOWED_TELEGRAM_USER_IDS: "7,11" },
+      env: { ...process.env, TELEGRAM_BOT_TOKEN: "123456:test-token", GEMINI_API_KEY: "test-key", ALLOWED_TELEGRAM_USER_IDS: "7,11", NOTES_DIRECTORY: join(directory, "notes") },
       timeout: 20000,
     });
   } finally {

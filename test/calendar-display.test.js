@@ -53,9 +53,16 @@ test("calendar display refreshes deleted events, supports all-day data, and repo
       assert.equal(timed.title, "Meeting");
       assert.equal(timed.timeLabel, "10:00 - 11:00");
       assert.equal(timed.current, true);
+      assert.equal(timed.startsAt, Date.parse("2026-12-01T10:00:00+01:00"));
       assert.ok(Number.isFinite(timed.startsAt) && Number.isFinite(timed.endsAt));
       Date.now = () => Date.parse("2026-12-01T11:00:00+01:00");
       assert.equal((await calendar.getCalendarData()).current, false);
+
+      responseData = { items: [{ summary: "Summer meeting",
+        start: { dateTime: "2026-07-01T10:00:00+02:00" },
+        end: { dateTime: "2026-07-01T11:00:00+02:00" },
+      }] };
+      assert.equal((await calendar.getCalendarData()).timeLabel, "10:00 - 11:00");
 
       responseData = { items: [{ start: { date: "2026-03-29" }, end: { date: "2026-03-30" } }] };
       Date.now = () => Date.parse("2026-03-29T12:00:00+02:00");
@@ -64,6 +71,18 @@ test("calendar display refreshes deleted events, supports all-day data, and repo
       assert.equal(allDay.timeLabel, "All day");
       assert.equal(allDay.current, true);
       assert.equal((allDay.endsAt - allDay.startsAt) / 3600000, 23);
+
+      process.env.CALENDAR_TIME_ZONE = "America/New_York";
+      const configured = await import(${JSON.stringify(calendarUrl + "?configured-timezone")});
+      responseData = { items: [{ summary: "Configured timezone",
+        start: { dateTime: "2026-12-01T10:00:00Z" },
+        end: { dateTime: "2026-12-01T11:00:00Z" },
+      }] };
+      assert.equal((await configured.getCalendarData()).timeLabel, "05:00 - 06:00");
+      responseData = { items: [{ start: { date: "2026-03-08" }, end: { date: "2026-03-09" } }] };
+      const configuredAllDay = await configured.getCalendarData();
+      assert.equal((configuredAllDay.endsAt - configuredAllDay.startsAt) / 3600000, 23);
+      process.env.CALENDAR_TIME_ZONE = "Europe/Warsaw";
     } finally {
       Date.now = realNow;
     }
@@ -77,6 +96,7 @@ test("calendar display refreshes deleted events, supports all-day data, and repo
     const originalListen = express.application.listen;
     let server;
     express.application.listen = function (port, host, callback) {
+      assert.equal(host, "127.0.0.1");
       server = originalListen.call(this, 0, "127.0.0.1", callback);
       return server;
     };
@@ -122,7 +142,7 @@ test("calendar display refreshes deleted events, supports all-day data, and repo
   try {
     await execFileAsync(process.execPath, ["--experimental-test-module-mocks", "--input-type=module", "-e", script], {
       cwd: directory,
-      env: { ...process.env, GEMINI_API_KEY: "test-key", PORT: "0", TZ: "Europe/Warsaw" },
+      env: { ...process.env, GEMINI_API_KEY: "test-key", PORT: "0", HOST: "127.0.0.1", TZ: "Europe/London", CALENDAR_TIME_ZONE: "Europe/Warsaw" },
       timeout: 15000,
     });
   } finally {

@@ -9,6 +9,8 @@ import { COMMANDS, HELP_TEXT, WELCOME_TEXT } from "./bot-messages.js";
 // 1. Setup and access control
 
 const bot = new Bot(process.env.TELEGRAM_BOT_TOKEN);
+const startupController = new AbortController();
+let stoppingBot = false;
 const allowedUsers = new Set(
   (process.env.ALLOWED_TELEGRAM_USER_IDS ?? "")
     .split(",")
@@ -128,6 +130,9 @@ bot.command(["delete", "delete_note"], (ctx) => executeCommand(ctx, () => {
   return note.deleteNoteCommand(ctx.match, ownerOf(ctx));
 }, "Could not delete that note. Please try again."));
 
+bot.command("sync_notes", (ctx) => executeCommand(ctx, () => note.syncNotesCommand(),
+  "Could not refresh the notes index. Check the notes folder and try again."));
+
 // 5. Calendar commands
 
 bot.command("add_event", (ctx) => executeCommand(ctx, async () => {
@@ -198,10 +203,23 @@ bot.catch((error) => console.error("Bot error:", error));
 // 8. Startup
 
 export async function registerBotCommands() {
-  return bot.api.setMyCommands({ commands: COMMANDS });
+  return bot.api.setMyCommands({ commands: COMMANDS }, startupController.signal);
+}
+
+export function stopBot() {
+  stoppingBot = true;
+  startupController.abort();
+  note.stopNoteSync();
+  bot.stop();
 }
 
 export async function runBot() {
+  await note.startNoteSync();
+  if (stoppingBot) {
+    note.stopNoteSync();
+    return;
+  }
   await registerBotCommands();
+  if (stoppingBot) return;
   await run(bot);
 }

@@ -11,8 +11,10 @@ flowchart TD
     START["npm start → app/server.js"] --> ENV["Load dotenv and imported modules"]
     ENV --> INIT["note.js: open desknest.db; enable WAL; create notes table"]
     INIT --> KEY["Register SQLite note_title() → normalizeTitle() → lowercase"]
-    KEY --> LISTEN["app.listen(PORT, 192.168.1.13)"]
+    KEY --> LISTEN["app.listen(PORT, configured LAN IP)"]
     LISTEN --> HTTP["Each GET /next: Cache-Control no-store"]
+    LISTEN --> AUDIO["GET /audio-level: current in-memory loudness JSON"]
+    LISTEN --> AUDIOPOST["Authenticated POST /audio-level: update meter sample"]
     HTTP --> GET["await calendar.getCalendarData()"]
     GET --> GOOGLE["calendar.events.list(): primary; timeMin=now; limit=1"]
     GOOGLE --> FOUND{"An event was returned?"}
@@ -24,7 +26,8 @@ flowchart TD
     DATA --> SEND["res.json(data): current event object or JSON null"]
     EMPTY --> SEND
     LISTEN --> RUN["bot.runBot()"]
-    RUN --> MENU["registerBotCommands() → Telegram setMyCommands()"]
+    RUN --> NOTESYNC["note.startNoteSync(): scan folder + watch changes"]
+    NOTESYNC --> MENU["registerBotCommands() → Telegram setMyCommands()"]
     MENU --> POLL["run(bot)"]
     POLL --> TG["Telegram long polling dispatches updates"]
     LISTEN --> FALLBACK["Unmatched request → 404 handler"]
@@ -68,6 +71,8 @@ flowchart TD
     EVENTCHANGE --> RESULT
     ROUTE -->|"/read or /read_note"| READ["note.readNoteCommand(input, owner)"]
     ROUTE -->|"/delete or /delete_note"| DELETE["note.deleteNoteCommand(input, owner)"]
+    ROUTE -->|"/sync_notes"| SYNCCOMMAND["note.syncNotesCommand(): local index refresh"]
+    SYNCCOMMAND --> RESULT
     ROUTE -->|"notes: or calendar: button callback"| ACK["ctx.answerCallbackQuery()"]
     ACK --> CALLBACKTYPE{"Callback prefix"}
     CALLBACKTYPE -->|"notes:"| CALLBACK["note.handleNoteCallback(data, owner)"]
@@ -118,7 +123,7 @@ flowchart TD
     VALIDATE --> TITLE["First line → normalizeTitle()"]
     TITLE --> NAME["Generate note-timestamp-UUID.md"]
     NAME --> WRITE["fs.writeNote(filename, Markdown)"]
-    WRITE --> INSERT["INSERT notes(title, filename)"]
+    WRITE --> INSERT["saveMetadata(): insert or update by filename"]
     INSERT --> CREATED["Return title + pathOfNote"]
 
     READ["note.readNote(selector)"] --> FIND["findNote(selector)"]
@@ -199,7 +204,7 @@ flowchart TD
     READ["fs.readNote(filename)"] --> PATH
     DELETE["fs.deleteNote(filename)"] --> PATH
     PATH --> VALIDATE["Validate a filename without directory components"]
-    VALIDATE --> EXT["Add .md if missing; join with project notes folder"]
+    VALIDATE --> EXT["Add .md if missing; join with NOTES_DIRECTORY"]
     EXT -->|"write"| MKDIR["mkdir(recursive) → writeFile(UTF-8) → return full path"]
     EXT -->|"read"| CONTENT["readFile(UTF-8) → return text"]
     EXT -->|"delete"| UNLINK["unlink() → resolve after deletion"]
@@ -235,7 +240,10 @@ flowchart TD
     HARDWARE --> FIRST["drawDisplay(): initial waiting screen"]
     FIRST --> WIFI["Start Wi-Fi + configTime() for NTP"]
     WIFI --> LOOP["loop()"]
-    LOOP -->|"first connection / every 30 s"| FETCH["fetchNextEvent()"]
+    LOOP --> TIMER["RabbitAnimation.update(millis())"]
+    TIMER -->|"10-second sequence every 30 seconds"| RABBIT["drawRabbitAnimation(): 5 s pose, then 5 s cabbage-eating"]
+    RABBIT --> OLED
+    LOOP -->|"when not animating; first connection / every 30 s"| FETCH["fetchNextEvent()"]
     FETCH --> HTTP["HTTP GET /next + deserializeJson()"]
     HTTP --> VALIDATE["Validate 64-bit start/end timestamps"]
     VALIDATE --> WRAP["wrapTitle() on title changes"]
@@ -244,7 +252,7 @@ flowchart TD
     READY -->|"clock not ready"| SET["Parse Date; settimeofday()"]
     WRAP --> CACHE["Cache event data locally"]
     CLOCK --> CACHE
-    LOOP -->|"every 100 ms"| DRAW["drawDisplay()"]
+    LOOP -->|"every 100 ms when not animating"| DRAW["drawDisplay()"]
     DRAW --> NOW["nowMilliseconds()"]
     DRAW --> CHECK["clockReady()"]
     DRAW --> DURATION["formatDuration(): time until start / time left"]
@@ -290,7 +298,7 @@ handles empty/prose/invalid responses and optional clarification questions.
 `parseGeneratedEvent()` builds validated Google insert parameters. The
 availability query spans whole local days with exclusive next-midnight ends,
 including DST changes, through `eventDayRange()`. Gap
-formatting uses `Europe/Warsaw`. The operation returns a string for the bot to
+formatting uses `CALENDAR_TIME_ZONE`. The operation returns a string for the bot to
 send. The ESP32 picks up changes through the next fresh `/next` request.
 
 ## 9. Day-based deletion and AI field editing
@@ -333,19 +341,77 @@ API pagination and the eight-row Telegram pages are handled independently.
 `storeEventPrompt()` bounds and expires the shared calendar input sessions;
 only creation-kind sessions are consumed by `consumeEventCreation()`.
 
+## 10. Synchronization with the Mac Obsidian vault
+
+```mermaid
+flowchart TD
+    PI["Pi Markdown folder"] <-->|"Syncthing send & receive"| MAC["Mac DeskNest Notes vault"]
+    MAC <-->|"Edit/create/rename/delete files"| OBSIDIAN["Obsidian"]
+    START["runBot()"] --> WATCH["startNoteSync()"]
+    WATCH --> INITIAL["syncNotes(): initial reconciliation"]
+    WATCH --> NATIVE["Native directory watcher + minute fallback"]
+    PI --> NATIVE
+    NATIVE --> DEBOUNCE["scheduleNoteSync(): coalesce bursts"]
+    DEBOUNCE --> SYNC["syncNotes(): serialize/coalesce scans"]
+    INITIAL --> SCAN["scanSyncedNotes()"]
+    SYNC --> SCAN
+    SCAN --> FILES["listNoteFiles(): top-level Markdown files"]
+    FILES --> TITLES["syncedNoteTitle(): heading / filename"]
+    TITLES --> DB["saveMetadata(): update local SQLite"]
+    SCAN --> MISSING["Recheck missing files; remove stale rows"]
+    DB --> BOT["/read and /delete see the latest local metadata"]
+    MANUAL["/sync_notes"] --> FORCE["syncNotesCommand() → syncNotes(force)"]
+    FORCE --> SCAN
+```
+
+Only files are synchronized between devices. The database remains local.
+File fingerprints avoid rereading unchanged notes. Scans take a metadata
+snapshot before awaiting file operations so concurrent creations are not
+mistaken for deletions. `stopNoteSync()` releases watcher/timer resources.
+See [NOTES_SYNC.md](NOTES_SYNC.md) for pairing and deployment.
+
+## 11. Live audio meter and ESP8266 LED bar
+
+```mermaid
+flowchart TD
+    MAC["Mac AudioMeterMain.main() → AudioMeterApp"] --> CAPTURE["startCapture(): ScreenCaptureKit audio output"]
+    CAPTURE --> SAMPLES["AudioAccumulator.stream(): sum squares + peak"]
+    SAMPLES --> RMS["takeSample(): RMS/peak numbers"]
+    RMS --> POST["publishLevel(): POST /audio-level, up to 20 Hz"]
+    POST --> AUTH["isAudioAuthorized(): bearer token check"]
+    AUTH --> RECORD["recordAudioLevel() → meter.update()"]
+    RECORD --> MEMORY["Store one validated sample in memory"]
+    ESP["ESP8266 loop()"] --> GET["pollAudioLevel(): GET /audio-level"]
+    GET --> READ["getAudioLevel() → meter.snapshot()"]
+    MEMORY --> READ
+    READ --> NORMALIZE["RMS/peak → dBFS → quiet-signal curve; stale input becomes zero"]
+    NORMALIZE --> JSON["Return available + level + RMS/peak + sample age"]
+    JSON --> PARSE["ArduinoJson validates the response"]
+    PARSE --> DRAW["drawAudioBar(): peak/RMS blend, 10 ms attack / 60 ms release"]
+    DRAW --> LEDS["Light pixels up to the level: green bottom → yellow → red top"]
+```
+
+Only numeric levels leave the Mac. JSON GET handling has no database or AI
+work. The Pi expires samples after two seconds; firmware fades to black on
+unavailable data, invalid JSON, Wi-Fi loss, or HTTP failures. See
+[AUDIO_METER.md](AUDIO_METER.md) for permissions, configuration, and wiring.
+
 ## Function inventory
 
 ### `app/server.js`
 
 Top-level startup, an anonymous `/next` handler, an anonymous 404 handler, and
-the `app.listen()` callback. No named functions are declared in this file.
+the `app.listen()` callback. `shutdown()` closes HTTP and calls `stopBot()` on
+SIGINT/SIGTERM, including systemd restart, so the server does not keep the
+process alive after Telegram polling stops.
 
 ### `app/bot.js`
 
 | Function / handler | Responsibility |
 | --- | --- |
 | `registerBotCommands()` | Publish command descriptions for Telegram's slash-command menu. |
-| `runBot()` | Register the command menu, then start the Telegram runner. |
+| `runBot()` | Start note indexing/watching, register the menu, and start the Telegram runner. |
+| `stopBot()` | Abort startup, stop Telegram polling, and release note watchers/timers. |
 | `authorizeUser()` | Enforce the allowlist before any handlers run. |
 | `ownerOf()` | Extract the sender/chat identifiers passed to note/calendar functions. |
 | `cancelPendingInput()` | Leave both note and calendar input modes. |
@@ -361,6 +427,7 @@ the `app.listen()` callback. No named functions are declared in this file.
 | `/add_event` handler | Start guided event input or process a directly supplied description. |
 | `/delete_event`, `/change_event` handlers | Call calendar functions and render their returned lists/prompts. |
 | `/read`, `/delete` handlers | Call note command functions and print their results. |
+| `/sync_notes` handler | Refresh metadata from the local synchronized folder. |
 | `callback_query` handler | Acknowledge a click; delegate to note or event callback functions. |
 | `message` handler | Consume pending note/event instructions, or handle general Gemini chat. |
 | `bot.catch()` callback | Log unhandled bot errors. |
@@ -381,12 +448,31 @@ the `app.listen()` callback. No named functions are declared in this file.
 Constants only: `COMMANDS`, `WELCOME_TEXT`, and `HELP_TEXT`. No request handling,
 calendar parsing, or date calculations live here.
 
+### `app/audio.js`
+
+| Function | Responsibility |
+| --- | --- |
+| `createAudioMeter()` | Create bounded in-memory sample storage with configurable dB range and clock. |
+| Nested `update()` | Validate RMS, peak, and capture activity, then store one sample. |
+| Nested `snapshot()` | Return normalized levels and freshness; stale/inactive input returns zero. |
+| `recordAudioLevel()` | Record a sample in the running server's meter. |
+| `getAudioLevel()` | Return the JSON snapshot consumed by the ESP8266. |
+| `isAudioAuthorized()` | Compare the shared bearer token without exposing it. |
+
+### Mac helper and ESP8266 firmware
+
+`AudioMeterApp.startCapture()` configures capture; `AudioAccumulator.stream()`
+processes PCM, `takeSample()` computes each reporting window, and
+`publishLevel()` posts it. `stopCapture()` and menu actions control capture.
+The ESP8266 sketch uses `setup()`/`loop()`, `pollAudioLevel()`, and
+`drawAudioBar()`. These run separately from Node.js and the ESP32 calendar sketch.
+
 ### `app/calendar.js`
 
 | Function | Responsibility |
 | --- | --- |
 | `getCalendarData()` | Return the earliest timed/all-day event, or null for an empty calendar. |
-| `formatTime()` | Format a timestamp as hours/minutes in the requested or server timezone. |
+| `formatTime()` | Format hours/minutes in the requested timezone, defaulting to the calendar timezone. |
 | `addNewEvent()` | Generate parameters, check gaps, insert an available event, or return alternatives. |
 | `checkFreeBusyTime()` | Fetch busy periods and calculate free gaps in the requested date range. |
 | `calendarDataError()` | Construct the readable invalid-calendar-data error. |
@@ -437,6 +523,14 @@ calendar parsing, or date calculations live here.
 | Function | Responsibility |
 | --- | --- |
 | `createNote()` | Parse the AI response, generate a filename, write Markdown, insert metadata. |
+| `saveMetadata()` | Transactionally insert/update metadata by filename without duplicate creation. |
+| `syncedNoteTitle()` | Derive imported titles from a heading, generated note content, or filename. |
+| `scanSyncedNotes()` | Reconcile changed Markdown files and genuinely removed files against SQLite. |
+| `syncNotes()` | Serialize/coalesce scans and return index-update counts. |
+| `scheduleNoteSync()` | Debounce filesystem changes before indexing. |
+| `startNoteSync()` | Scan at startup, start a native watcher, and add a fallback timer. |
+| `stopNoteSync()` | Close the watcher and clear timers. |
+| `syncNotesCommand()` | Return a local index-refresh summary for Telegram. |
 | `normalizeTitle()` | Trim the title and remove a leading Markdown heading marker. |
 | `findNote()` | Find a full title or ID; reject ambiguous title matches. |
 | `listNotes()` | Return a filtered, sorted page of eight note records. |
@@ -461,7 +555,10 @@ calendar parsing, or date calculations live here.
 
 | Function | Responsibility |
 | --- | --- |
-| `getNotePath()` | Validate a note filename and locate it under `notes/`. |
+| `getNotePath()` | Validate a filename and locate it under the configured notes directory. |
+| `getNotesDirectory()` | Return the configured notes directory. |
+| `ensureNotesDirectory()` | Create the configured directory for new notes. |
+| `listNoteFiles()` | List top-level regular Markdown files, excluding hidden files. |
 | `writeNote()` | Create/replace a UTF-8 Markdown file and return its path. |
 | `readNote()` | Read UTF-8 text. |
 | `deleteNote()` | Delete the file with `unlink()`. |
@@ -484,3 +581,9 @@ The note module imports file `readNote()` / `deleteNote()` under the aliases
 | `drawHeader()` | Draw the inverted badge, countdown, and divider. |
 | `drawCalendarIcon()` | Draw the waiting/empty calendar icon. |
 | `drawDisplay()` | Render the event state, title pages, times, and progress. |
+| `drawRabbitAnimation()` | Draw five seconds of the reference pose followed by five seconds of cabbage-eating from flash bitmaps. |
+
+`RabbitAnimation` in `rabbit_animation.h` supplies `begin()` to initialize the
+clock, `update()` to start/finish windows, `isActive()` to select the renderer,
+and `elapsed()` to choose the current frame. HTTP polling pauses during the
+ten-second sequence and the calendar is restored before polling resumes.

@@ -5,7 +5,9 @@
   "main": "index.js",
   "scripts": {
     "start": "node app/server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "audio:build": "node scripts/build-audio-meter.mjs --install",
+    "audio:setup": "node scripts/setup-audio-meter.mjs"
   },
   "keywords": [],
   "author": "",

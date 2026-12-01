@@ -6,6 +6,9 @@
 #include <time.h>
 #include <sys/time.h>
 #include <vector>
+#include <math.h>
+#include "rabbit_animation.h"
+#include "rabbit_frames.h"
 
 // Load local Wi-Fi credentials and the server URL, excluded from Git.
 #include "secrets.h"
@@ -30,6 +33,7 @@ unsigned long pageChangedAt = 0;
 unsigned long lastFetch = 0;
 unsigned long lastFrame = 0;
 bool fetched = false;
+RabbitAnimation rabbitAnimation;
 
 // Google timestamps are milliseconds. NTP keeps this clock running locally.
 int64_t nowMilliseconds() {
@@ -285,6 +289,19 @@ void drawDisplay() {
   display.sendBuffer();
 }
 
+void drawRabbitAnimation(uint32_t elapsed) {
+  display.clearBuffer();
+  const bool eating = elapsed >= RabbitAnimation::DURATION_MS;
+  elapsed %= RabbitAnimation::DURATION_MS;
+  const float turn = 6.2831853f;
+  const int x = 32 + static_cast<int>(2 * sinf(elapsed * turn / 2500.0f));
+  const int y = 5 + static_cast<int>(sinf(elapsed * turn / 1200.0f));
+  const uint8_t frame = (elapsed / RabbitAnimation::FRAME_MS) % RABBIT_FRAME_COUNT;
+  const uint8_t* bitmap = eating ? RABBIT_CABBAGE_FRAMES[frame] : RABBIT_FRAMES[frame];
+  display.drawXBMP(x, y, RABBIT_WIDTH, RABBIT_HEIGHT, bitmap);
+  display.sendBuffer();
+}
+
 void setup() {
   Serial.begin(115200);
   Wire.begin(SDA_PIN, SCL_PIN);
@@ -298,21 +315,36 @@ void setup() {
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   configTime(0, 0, "pool.ntp.org", "time.google.com");
+  rabbitAnimation.begin(millis());
 }
 
 void loop() {
+  const bool wasAnimating = rabbitAnimation.isActive();
+  rabbitAnimation.update(millis());
+  if (wasAnimating && !rabbitAnimation.isActive()) {
+    // Restore the calendar before a pending HTTP request can block on the network.
+    pageChangedAt = millis();
+    drawDisplay();
+    lastFrame = millis();
+  }
+
   // Poll every 30 seconds. The first request starts as soon as Wi-Fi connects.
+  // Defer blocking network work during both five-second rabbit animations.
   if (WiFi.status() != WL_CONNECTED) {
     connectionMessage = "Wi-Fi disconnected";
     fetched = false;
-  } else if (!fetched || millis() - lastFetch >= 30000UL) {
+  } else if (!rabbitAnimation.isActive() && (!fetched || millis() - lastFetch >= 30000UL)) {
     fetchNextEvent();
     lastFetch = millis();
     fetched = true;
   }
 
   if (millis() - lastFrame >= 100UL) {
-    drawDisplay();
+    if (rabbitAnimation.isActive()) {
+      drawRabbitAnimation(rabbitAnimation.elapsed(millis()));
+    } else {
+      drawDisplay();
+    }
     lastFrame = millis();
   }
   delay(1);

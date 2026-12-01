@@ -1,9 +1,25 @@
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import "dotenv/config";
+import { mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Resolve the notes folder relative to this module, not the terminal directory.
-const notesDirectory = fileURLToPath(new URL("../notes/", import.meta.url));
+// Relative settings resolve against the project, consistently under systemd too.
+const projectDirectory = fileURLToPath(new URL("../", import.meta.url));
+const notesDirectory = resolve(projectDirectory, process.env.NOTES_DIRECTORY || "notes");
+
+export function getNotesDirectory() {
+  return notesDirectory;
+}
+
+export async function ensureNotesDirectory() {
+  await mkdir(notesDirectory, { recursive: true });
+}
+
+export async function listNoteFiles() {
+  const entries = await readdir(notesDirectory, { withFileTypes: true });
+  return entries.filter((entry) => entry.isFile() && !entry.name.startsWith(".") && /\.md$/i.test(entry.name))
+    .map((entry) => entry.name);
+}
 
 function getNotePath(filename) {
   // Accept a note name, rather than a path into another directory.
@@ -30,7 +46,7 @@ export async function writeNote(filename, content) {
     throw new TypeError("Note content must be a string.");
   }
 
-  await mkdir(notesDirectory, { recursive: true });
+  await ensureNotesDirectory();
   await writeFile(path, content, "utf8");
   return path;
 }

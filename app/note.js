@@ -1,10 +1,16 @@
 import Database from "better-sqlite3";
 import removeMarkdown from "remove-markdown";
 import { randomBytes, randomUUID } from "node:crypto";
+import { watch } from "node:fs";
+import { stat } from "node:fs/promises";
+import { basename, join } from "node:path";
 import {
   writeNote,
   readNote as readNoteFile,
   deleteNote as deleteNoteFile,
+  ensureNotesDirectory,
+  getNotesDirectory,
+  listNoteFiles,
 } from "./fs.js";
 
 const db = new Database("desknest.db");
@@ -25,13 +31,28 @@ db.exec(`
 // Use JavaScript's Unicode case folding for consistent title searches.
 db.function("note_title", { deterministic: true }, (title) => normalizeTitle(title).toLowerCase());
 
-// // Insert a record.
-// const result = db.prepare(`
-//   INSERT INTO notes (title, filename)
-//   VALUES (?, ?)
-// `).run("Meeting", "meeting.md");
+// Metadata stays local; only Markdown files are transferred by Syncthing.
+const fileFingerprints = new Map();
+let syncInFlight;
+let scanRequested = false;
+let forceRequested = false;
+let noteWatcher;
+let watchDebounce;
+let rescanTimer;
 
-// Read records.
+const saveMetadata = db.transaction((filename, title) => {
+  const existing = db.prepare("SELECT id, title FROM notes WHERE filename = ? LIMIT 1").get(filename);
+  if (!existing) {
+    db.prepare("INSERT INTO notes (title, filename) VALUES (?, ?)").run(title, filename);
+    return "added";
+  }
+  if (existing.title !== title) {
+    db.prepare("UPDATE notes SET title = ? WHERE filename = ?").run(title, filename);
+    return "updated";
+  }
+  return "unchanged";
+});
+
 export async function createNote(response){
   const text = response.output_text;
   if (typeof text !== "string" || !text.trim()) {
@@ -47,10 +68,7 @@ export async function createNote(response){
     response.output_text,
   );
   
-  db.prepare(`
-      INSERT INTO notes (title, filename)
-      VALUES (?, ?)
-    `).run(title, noteName);
+  saveMetadata(noteName, title);
   
   return { title, pathOfNote };
 }
@@ -58,6 +76,125 @@ export async function createNote(response){
 // Strip a Markdown heading marker so users can search by the readable title.
 function normalizeTitle(title) {
   return title.trim().replace(/^#+\s*/, "").trim();
+}
+
+function syncedNoteTitle(content, filename) {
+  let text = content.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  if (text.startsWith("---\n")) {
+    const end = text.indexOf("\n---", 4);
+    if (end !== -1) text = text.slice(end + 4).trimStart();
+  }
+  const heading = /^#\s+(.+?)\s*#*\s*$/m.exec(text)?.[1];
+  const generated = /^note-\d+(?:-[a-f0-9-]+)?\.md$/i.test(filename);
+  const firstLine = text.split("\n").find((line) => line.trim());
+  return normalizeTitle(heading || (generated && firstLine) || filename.replace(/\.md$/i, "")) || "Untitled";
+}
+
+async function scanSyncedNotes(force) {
+  const previousRows = db.prepare("SELECT id, filename FROM notes").all();
+  let filenames;
+  try {
+    filenames = await listNoteFiles();
+  } catch (error) {
+    // A missing established sync folder is an outage, not mass note deletion.
+    if (error.code !== "ENOENT" || previousRows.length) throw error;
+    await ensureNotesDirectory();
+    filenames = await listNoteFiles();
+  }
+  const existingNames = new Set(previousRows.map((row) => row.filename));
+  const observedNames = new Set();
+  const changed = [];
+  const fingerprints = new Map();
+  for (const filename of filenames) {
+    try {
+      const info = await stat(join(getNotesDirectory(), filename));
+      const fingerprint = `${info.mtimeMs}:${info.ctimeMs}:${info.size}:${info.ino}`;
+      if (force || !existingNames.has(filename) || fileFingerprints.get(filename) !== fingerprint) {
+        changed.push({ filename, title: syncedNoteTitle(await readNoteFile(filename), filename) });
+      }
+      observedNames.add(filename);
+      fingerprints.set(filename, fingerprint);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+
+  const missing = [];
+  for (const row of previousRows) {
+    if (observedNames.has(row.filename) || basename(row.filename) !== row.filename) continue;
+    try {
+      // Recheck absence: a new write may have finished since the directory scan.
+      await stat(join(getNotesDirectory(), row.filename));
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      missing.push(row);
+    }
+  }
+
+  const result = db.transaction(() => {
+    const counts = { added: 0, updated: 0, removed: 0 };
+    for (const { filename, title } of changed) {
+      const operation = saveMetadata(filename, title);
+      if (operation !== "unchanged") counts[operation]++;
+    }
+    for (const row of missing) {
+      counts.removed += db.prepare("DELETE FROM notes WHERE id = ? AND filename = ?").run(row.id, row.filename).changes;
+    }
+    return { ...counts, total: db.prepare("SELECT count(*) AS total FROM notes").get().total };
+  })();
+  fileFingerprints.clear();
+  for (const [filename, fingerprint] of fingerprints) fileFingerprints.set(filename, fingerprint);
+  return result;
+}
+
+export function syncNotes({ force = false } = {}) {
+  scanRequested = true;
+  forceRequested ||= force;
+  if (!syncInFlight) {
+    syncInFlight = (async () => {
+      const totals = { added: 0, updated: 0, removed: 0, total: 0 };
+      do {
+        scanRequested = false;
+        const force = forceRequested;
+        forceRequested = false;
+        const result = await scanSyncedNotes(force);
+        for (const key of ["added", "updated", "removed"]) totals[key] += result[key];
+        totals.total = result.total;
+      } while (scanRequested);
+      return totals;
+    })().finally(() => { syncInFlight = undefined; });
+  }
+  return syncInFlight;
+}
+
+function scheduleNoteSync() {
+  clearTimeout(watchDebounce);
+  watchDebounce = setTimeout(() => {
+    syncNotes().catch((error) => console.error("Notes index sync failed:", error.message));
+  }, 300);
+  watchDebounce.unref();
+}
+
+export async function startNoteSync() {
+  const result = await syncNotes();
+  if (noteWatcher) return result;
+  noteWatcher = watch(getNotesDirectory(), { persistent: false }, scheduleNoteSync);
+  noteWatcher.on("error", (error) => console.error("Notes watcher failed:", error.message));
+  rescanTimer = setInterval(scheduleNoteSync, 60000);
+  rescanTimer.unref();
+  return result;
+}
+
+export function stopNoteSync() {
+  noteWatcher?.close();
+  noteWatcher = undefined;
+  clearTimeout(watchDebounce);
+  clearInterval(rescanTimer);
+}
+
+export async function syncNotesCommand() {
+  const result = await syncNotes({ force: true });
+  return { messages: [{ text: `Notes index refreshed.\nAdded: ${result.added}\nUpdated: ${result.updated}\nRemoved: ${result.removed}\nTotal: ${result.total}` }] };
 }
 
 // Accept a full title or id:123 when several notes have the same title.
@@ -108,6 +245,7 @@ export function listNotes(search = "", page = 0) {
 
 // Return note metadata and Markdown content, or null if no title/ID matches.
 export async function readNote(selector) {
+  await syncNotes();
   const savedNote = findNote(selector);
   if (!savedNote) return null;
 
@@ -117,6 +255,7 @@ export async function readNote(selector) {
 
 // Remove the file first, then its database entry. Other file errors retain the row.
 export async function deleteNote(selector, expectedFilename) {
+  await syncNotes();
   const savedNote = findNote(selector);
   if (!savedNote) return null;
   // An old button must not delete a new note that reused a removed row's ID.
@@ -299,6 +438,7 @@ function openPicker(action, search, owner) {
 }
 
 export async function readNoteCommand(input, owner) {
+  await syncNotes();
   cancelNoteCreation(owner);
   const selector = input.trim();
   if (/^id:[1-9]\d*$/i.test(selector)) {
@@ -308,6 +448,7 @@ export async function readNoteCommand(input, owner) {
 }
 
 export async function deleteNoteCommand(input, owner) {
+  await syncNotes();
   cancelNoteCreation(owner);
   const selector = input.trim();
   if (/^id:[1-9]\d*$/i.test(selector)) {
@@ -348,6 +489,7 @@ export async function handleNoteCallback(data, owner) {
 
   picker.busy = true;
   try {
+    await syncNotes();
     picker.expiresAt = Date.now() + PICKER_LIFETIME;
     const [, token, operation, rawValue] = match;
     if (operation === "page") {

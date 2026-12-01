@@ -260,6 +260,7 @@ test("add_event creates only available events and replies with conflicts or erro
         TELEGRAM_BOT_TOKEN: "123456:test-token",
         GEMINI_API_KEY: "test-key",
         ALLOWED_TELEGRAM_USER_IDS: "7,11",
+        NOTES_DIRECTORY: join(directory, "notes"),
       },
       timeout: 20000,
     });

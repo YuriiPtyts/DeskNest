@@ -80,7 +80,7 @@ async function checkAccess(allowlist, allowedIds) {
     }
 
     // A matching chat ID must never substitute for the sender's user ID.
-    for (const text of ["/start", "/help", "/status", "/create private note", "/read", "/delete id:1", "/add_event Private meeting", "/delete_event today", "/change_event today", "Hello AI"]) {
+    for (const text of ["/start", "/help", "/status", "/create private note", "/read", "/delete id:1", "/sync_notes", "/add_event Private meeting", "/delete_event today", "/change_event today", "Hello AI"]) {
       assert.deepEqual(await message(text, 999, 7), []);
     }
     assert.deepEqual(await message("/status", undefined), []);
@@ -97,6 +97,7 @@ async function checkAccess(allowlist, allowedIds) {
         TELEGRAM_BOT_TOKEN: "123456:test-token",
         GEMINI_API_KEY: "test-key",
         ALLOWED_TELEGRAM_USER_IDS: allowlist,
+        NOTES_DIRECTORY: join(directory, "notes"),
       },
       timeout: 15000,
     });
