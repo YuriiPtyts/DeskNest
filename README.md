@@ -240,6 +240,12 @@ For calendar events, include the desired date, time, and duration, for example:
 Tapping `/add_event` starts the same guided flow as note creation: describe the
 event in your next message or tap Back to cancel. Include its date, start time,
 and duration. Prompts are scoped to the user/chat and expire after 30 minutes.
+
+You can also use `/add_event Focus from now for 30 minutes` or
+`/add_event Focus from now until 23:30`. Immediate starts use the server's
+actual current instant; explicit end times are preserved, and durations are
+calculated from that instant. "One hour from now" remains a future start.
+
 Starting `/create` switches to note input; starting `/add_event` switches to event
 input. `/start`, `/read`, and `/delete` leave either input mode. Old Back buttons
 cannot cancel newer prompts. The direct `/add_event <description>` shortcut

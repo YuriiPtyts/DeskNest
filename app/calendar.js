@@ -58,8 +58,9 @@ export async function getCalendarData() {
 }
 
 export async function addNewEvent(message) {
-  const response = await gemini.createNewCalendarEvent(message, getCalendarContext());
-  const event = parseGeneratedEvent(response);
+  const context = getCalendarContext();
+  const response = await gemini.createNewCalendarEvent(message, context);
+  const event = parseGeneratedEvent(response, context);
   const range = eventDayRange(event.requestBody);
   const { free } = await checkFreeBusyTime(range.timeMin, range.timeMax);
 
@@ -166,7 +167,7 @@ function parseCalendarJson(response) {
   return data;
 }
 
-function parseGeneratedEvent(response) {
+function parseGeneratedEvent(response, context) {
   const data = parseCalendarJson(response);
   const body = data.requestBody;
   if (data.calendarId !== "primary" || !body || Array.isArray(body) ||
@@ -174,9 +175,25 @@ function parseGeneratedEvent(response) {
       typeof body.start?.dateTime !== "string" || typeof body.end?.dateTime !== "string") {
     throw calendarDataError();
   }
+  if ((data.timing !== undefined && !["scheduled", "now_until", "now_for"].includes(data.timing)) ||
+      (data.durationMinutes !== undefined && data.durationMinutes !== null &&
+       (!Number.isFinite(data.durationMinutes) || data.durationMinutes <= 0)) ||
+      (data.timing === "now_for" && !Number.isFinite(data.durationMinutes))) {
+    throw calendarDataError("The generated event needs a valid start-time intent and positive duration.");
+  }
   let times;
   try {
-    times = validateEventPatch("time", body, {});
+    let start = body.start;
+    let end = body.end;
+    if (data.timing === "now_until" || data.timing === "now_for") {
+      // Resolve the instant ourselves; AI must not reinterpret UTC as local wall time.
+      start = { dateTime: context.now, timeZone: context.timeZone };
+      if (data.timing === "now_for") {
+        end = { dateTime: new Date(Date.parse(context.now) + data.durationMinutes * 60000).toISOString(),
+          timeZone: context.timeZone };
+      }
+    }
+    times = validateEventPatch("time", { start, end }, {});
   } catch {
     throw calendarDataError("The generated event needs valid start/end times with timezone offsets.");
   }
@@ -192,7 +209,11 @@ function parseGeneratedEvent(response) {
 
 function getCalendarContext() {
   const now = Date.now();
-  return { timeZone: CALENDAR_TIME_ZONE, now: new Date(now).toISOString(), localDate: localCalendarDate(now) };
+  const localNow = new Intl.DateTimeFormat("en-GB", {
+    timeZone: CALENDAR_TIME_ZONE, dateStyle: "full", timeStyle: "long",
+  }).format(new Date(now));
+  return { timeZone: CALENDAR_TIME_ZONE, now: new Date(now).toISOString(), localNow,
+    localDate: localCalendarDate(now) };
 }
 
 function formatTime(timestamp, timeZone = CALENDAR_TIME_ZONE) {

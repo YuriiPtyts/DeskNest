@@ -291,12 +291,18 @@ flowchart TD
     ADD -.->|"failure"| ERROR["Rethrow; bot command sends a failure reply"]
 ```
 
-`getCalendarContext()` supplies local date, timezone, and current timestamp to
-Gemini. `gemini.js` defines the response schema and returns the raw response;
+`getCalendarContext()` supplies local date/time, timezone, and an explicitly
+labeled UTC timestamp to Gemini. `gemini.js` defines the response schema and
+returns the raw response;
 all decoding and validation happen in `calendar.js`. `parseCalendarJson()`
 handles empty/prose/invalid responses and optional clarification questions.
-`parseGeneratedEvent()` builds validated Google insert parameters. The
-availability query spans whole local days with exclusive next-midnight ends,
+`parseGeneratedEvent()` builds validated Google insert parameters. Creation
+responses classify timing as `scheduled`, `now_until`, or `now_for`, with an
+explicit `durationMinutes` when requested. Immediate starts use the server's
+UTC instant, not an AI-converted clock reading. `now_until` preserves the end
+deadline; `now_for` computes the end from the requested elapsed duration.
+Timing metadata is not sent to Google Calendar. The availability query spans
+whole local days with exclusive next-midnight ends,
 including DST changes, through `eventDayRange()`. Gap
 formatting uses `CALENDAR_TIME_ZONE`. The operation returns a string for the bot to
 send. The ESP32 picks up changes through the next fresh `/next` request.

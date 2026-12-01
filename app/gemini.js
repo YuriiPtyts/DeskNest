@@ -51,12 +51,22 @@ export async function createNewCalendarEvent(message, context) {
     model: MODEL,
     input: `For given details, prepare a Google Calendar event using the JSON schema.
 Use only the primary calendar. Do not return explanations or Markdown.
-If the date, start time, or end/duration is missing or ambiguous, set requestBody to null and ask for those details in question. Do not invent them.
-When sufficient, set question to an empty string. Use the correct UTC offset for the event's actual date, including daylight saving.
-Timezone: ${context.timeZone}. Today's local date: ${context.localDate}. Current time: ${context.now}.
+"Now", "from now", and "starting now" provide BOTH the date and start time. Use the current instant below; they are not missing details.
+Choose timing="now_until" for an immediate start with an explicit end clock time (for example "from now until 23:30"). Set durationMinutes=null and end.dateTime to that deadline.
+Choose timing="now_for" for an immediate start with an explicit duration (for example "starting now for 30 minutes"). Set durationMinutes to that positive duration in minutes.
+Choose timing="scheduled" for all other starts, including "one hour from now" and explicit dates/clock times.
+For complete instructions, requestBody MUST be a full object with a nonempty summary, start, and end, even for now_until/now_for. Set question="". Never return requestBody=null merely because the server resolves "now".
+For immediate starts copy the current UTC instant exactly into start.dateTime. Still supply end.dateTime; the server computes the authoritative end from durationMinutes only for now_for and preserves the deadline for now_until.
+Only if essential details are actually missing or ambiguous, set requestBody=null and ask for them in question. Do not invent missing details.
+Use the correct UTC offset for absolute event times, including daylight saving. Never copy a UTC clock reading and attach a local offset to it.
+Timezone: ${context.timeZone}. Today's local date: ${context.localDate}.
+Current local time in ${context.timeZone}: ${context.localNow}.
+Current UTC instant (the same moment, not a local clock reading): ${context.now}.
 User's instructions: ${message}`,
     response_format: jsonResponseFormat({
       calendarId: { type: "string", enum: ["primary"] },
+      timing: { type: "string", enum: ["scheduled", "now_until", "now_for"], description: "scheduled: other starts; now_until: start immediately until an explicit deadline; now_for: start immediately for an explicit duration." },
+      durationMinutes: { type: ["number", "null"], description: "Explicitly requested positive duration in minutes; null for an absolute end time or missing duration." },
       requestBody: { anyOf: [{
         type: "object",
         properties: {
@@ -69,7 +79,7 @@ User's instructions: ${message}`,
         required: ["summary", "start", "end"],
       }, { type: "null" }] },
       question: questionSchema,
-    }, ["calendarId", "requestBody", "question"]),
+    }, ["calendarId", "timing", "durationMinutes", "requestBody", "question"]),
   });
 }
 
@@ -90,7 +100,9 @@ Only change the selected field: ${field}. Do not return explanations, IDs, or un
 For time changes preserve the current duration unless a new duration is requested.
 All-day events may use start.date/end.date; the end date is exclusive.
 If instructions are ambiguous, set the selected fields to null and ask a short question. Otherwise set question to an empty string.
-Timezone: ${context.timeZone}. Today's local date: ${context.localDate}. Current time: ${context.now}.
+Timezone: ${context.timeZone}. Today's local date: ${context.localDate}.
+Current local time in ${context.timeZone}: ${context.localNow}.
+Current UTC instant (the same moment, not a local clock reading): ${context.now}.
 Current event: ${JSON.stringify({ summary: event.summary, description: event.description, location: event.location, start: event.start, end: event.end })}
 User's instructions: ${message}`,
     response_format: jsonResponseFormat({ ...fields, question: questionSchema }, [...Object.keys(fields), "question"]),
