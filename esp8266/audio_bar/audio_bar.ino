@@ -22,9 +22,9 @@ constexpr neoPixelType PIXEL_TYPE = NEO_GRB + NEO_KHZ800;
 constexpr unsigned long POLL_INTERVAL_MS = 40;
 constexpr unsigned long FRAME_INTERVAL_MS = 20;
 constexpr unsigned long LOCAL_STALE_MS = 1500;
-constexpr float PEAK_WEIGHT = 0.65f;
+constexpr float PEAK_WEIGHT = 0.10f;
 constexpr float ATTACK_MS = 10.0f;
-constexpr float RELEASE_MS = 60.0f;
+constexpr float RELEASE_MS = 40.0f;
 static_assert(LED_COUNT > 0, "Set LED_COUNT to your strip's pixel count.");
 
 Adafruit_NeoPixel strip(LED_COUNT, LED_PIN, PIXEL_TYPE);

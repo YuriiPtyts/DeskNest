@@ -26,8 +26,8 @@ Example response:
 ```json
 {
   "available": true,
-  "level": 0.7683,
-  "peakLevel": 0.9336,
+  "level": 0.5,
+  "peakLevel": 1,
   "rms": 0.1,
   "peak": 0.5,
   "db": -20,
@@ -35,12 +35,15 @@ Example response:
   "sequence": 123,
   "floorDb": -60,
   "ceilingDb": 0,
-  "responseExponent": 0.65
+  "responseExponent": 0.65,
+  "adaptive": true,
+  "rangeFloorDb": -26,
+  "rangeCeilingDb": -14
 }
 ```
 
-`level` is the normalized RMS level from 0 to 1, with a quiet-signal response
-curve. `db` is the original digital dBFS measurement,
+`level` is the RMS level from 0 to 1 within the current display range.
+`db` is the original digital dBFS measurement,
 not a microphone measurement of room sound pressure. The peak value is also
 used by the LED bar to emphasize transients. Silence produces zero bar height. Missing,
 inactive, or older-than-two-second samples produce `available: false` and zero
@@ -52,15 +55,28 @@ Server `.env` defaults:
 AUDIO_INGEST_TOKEN=YOUR_RANDOM_SHARED_AUDIO_TOKEN
 AUDIO_FLOOR_DB=-60
 AUDIO_CEILING_DB=0
+AUDIO_ADAPTIVE=true
+AUDIO_ADAPTIVE_RANGE_DB=12
 AUDIO_RESPONSE_EXPONENT=0.65
 ```
 
-`AUDIO_FLOOR_DB` sets the bottom of the meter, and `AUDIO_CEILING_DB` the level
-that fills the bar. With these defaults, −40 dB maps to about 49% and −6 dB
-to about 93%, so quiet audio is visible while louder signals keep headroom.
-`AUDIO_RESPONSE_EXPONENT` below 1 lifts quieter signals; 1 restores a linear
-dB scale. Reducing the ceiling makes the strip fill sooner but reduces loud-sound
-headroom. Restart DeskNest after changing its configuration.
+The default adaptive mode uses a **12 dB display window** around a slowly
+moving average (two-second time constant). A 1 dB change moves roughly 8% of
+the bar, at either −40 dB or −10 dB. The average follows sustained volume
+changes rather than chasing each beat. Constant audio stays constant; the
+meter does not invent movement. Silence, inactive capture, or stale data clear
+the bar, and a fresh capture starts with a fresh range.
+
+- `AUDIO_ADAPTIVE_RANGE_DB`: reduce to 8 for stronger movement; increase to 18
+  for a calmer bar. `rangeFloorDb` and `rangeCeilingDb` expose the active window.
+- `AUDIO_FLOOR_DB` / `AUDIO_CEILING_DB`: global limits for the display range.
+  Signals at or below the floor remain dark.
+- `AUDIO_ADAPTIVE=false`: use a fixed dB scale instead. Only in this mode,
+  `AUDIO_RESPONSE_EXPONENT` below 1 lifts quieter signals; 1 gives a linear
+  dB scale. With the example fixed settings, −40 dB maps to about 49%.
+
+Restart DeskNest after changing its configuration. The LED bar represents
+relative dynamics in adaptive mode; use `db` for the actual measured loudness.
 
 ## 2. Mac capture helper
 
@@ -205,8 +221,8 @@ arduino-cli upload --port YOUR_ESP8266_PORT --fqbn esp8266:esp8266:nodemcuv2 esp
 
 Select the ESP8266 port, rather than the existing ESP32 display. The sketch
 uses ArduinoJson 7. Open Serial Monitor at **115200 baud** to see levels and
-HTTP errors. The strip combines 35% RMS with 65% peak level, polls every 40 ms,
-and redraws every 20 ms. Its 10 ms attack and 60 ms release make beats jump
+HTTP errors. The strip combines 90% RMS with 10% peak level, polls every 40 ms,
+and redraws every 20 ms. Its 10 ms attack and 40 ms release make beats jump
 quickly and fall between hits. Adjust `PEAK_WEIGHT`, `ATTACK_MS`, and
 `RELEASE_MS` near the top of the sketch to tune that motion. It fades out on
 server errors, stale input, or Wi-Fi loss. Actual report/poll rates also depend

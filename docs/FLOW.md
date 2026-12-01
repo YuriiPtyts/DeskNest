@@ -384,10 +384,10 @@ flowchart TD
     ESP["ESP8266 loop()"] --> GET["pollAudioLevel(): GET /audio-level"]
     GET --> READ["getAudioLevel() → meter.snapshot()"]
     MEMORY --> READ
-    READ --> NORMALIZE["RMS/peak → dBFS → quiet-signal curve; stale input becomes zero"]
+    READ --> NORMALIZE["RMS/peak → dBFS → adaptive 12 dB window; stale input becomes zero"]
     NORMALIZE --> JSON["Return available + level + RMS/peak + sample age"]
     JSON --> PARSE["ArduinoJson validates the response"]
-    PARSE --> DRAW["drawAudioBar(): peak/RMS blend, 10 ms attack / 60 ms release"]
+    PARSE --> DRAW["drawAudioBar(): 90% RMS / 10% peak, 10 ms attack / 40 ms release"]
     DRAW --> LEDS["Light pixels up to the level: green bottom → yellow → red top"]
 ```
 

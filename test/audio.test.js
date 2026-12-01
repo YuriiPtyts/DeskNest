@@ -11,7 +11,7 @@ const exec = promisify(execFile);
 
 test("audio levels are normalized and clear when capture is inactive or stale", () => {
   let now = 0;
-  const meter = createAudioMeter({ now: () => now, ceilingDb: -6, responseExponent: 1 });
+  const meter = createAudioMeter({ now: () => now, ceilingDb: -6, responseExponent: 1, adaptive: false });
   assert.equal(meter.snapshot().available, false);
   assert.equal(meter.snapshot().level, 0);
   assert.equal(meter.snapshot().sampleAgeMs, null);
@@ -33,8 +33,8 @@ test("audio levels are normalized and clear when capture is inactive or stale", 
   assert.equal(meter.snapshot().level, 0);
 });
 
-test("quiet audio is visible around -40 dB while loud audio keeps headroom", () => {
-  const meter = createAudioMeter();
+test("fixed-scale mode lifts quiet audio while loud audio keeps headroom", () => {
+  const meter = createAudioMeter({ adaptive: false });
   meter.update({ rms: 0.01, peak: 0.0316227766 });
   const quiet = meter.snapshot();
   assert.equal(quiet.db, -40);
@@ -48,6 +48,71 @@ test("quiet audio is visible around -40 dB while loud audio keeps headroom", () 
   assert.ok(meter.snapshot().peakLevel < 1);
   meter.update({ rms: 0, peak: 0 });
   assert.equal(meter.snapshot().level, 0);
+});
+
+test("adaptive levels amplify small changes at both quiet and loud volumes", () => {
+  for (const baseline of [-40, -10]) {
+    let now = 0;
+    const meter = createAudioMeter({ now: () => now });
+    const send = (db) => {
+      now += 50;
+      const rms = 10 ** (db / 20);
+      meter.update({ rms, peak: Math.min(1, rms * 2) });
+      return meter.snapshot();
+    };
+    const steady = send(baseline);
+    assert.equal(steady.level, 0.5);
+    const louder = send(baseline + 1);
+    assert.ok(louder.level - steady.level > 0.07, JSON.stringify(louder));
+    const quieter = send(baseline - 1);
+    assert.ok(louder.level - quieter.level > 0.15);
+    assert.ok(quieter.peakLevel >= quieter.level);
+    assert.equal(quieter.db, baseline - 1);
+    const rangeBeforeReads = quieter.rangeFloorDb;
+    now += 200;
+    for (let read = 0; read < 10; read++) assert.equal(meter.snapshot().rangeFloorDb, rangeBeforeReads);
+  }
+});
+
+test("adaptive range follows sustained volume without chasing every beat or inventing motion", () => {
+  let now = 0;
+  const meter = createAudioMeter({ now: () => now });
+  const send = (db) => {
+    now += 50;
+    const rms = 10 ** (db / 20);
+    meter.update({ rms, peak: rms });
+    return meter.snapshot().level;
+  };
+  for (let sample = 0; sample < 80; sample++) assert.equal(send(-40), 0.5);
+  assert.ok(send(-36) > 0.8);
+  assert.ok(send(-44) < 0.2);
+  assert.equal(send(-15), 1);
+  let settled;
+  for (let sample = 0; sample < 120; sample++) settled = send(-15);
+  assert.ok(settled > 0.45 && settled < 0.65, settled);
+  meter.update({ rms: 0, peak: 0 });
+  assert.equal(meter.snapshot().level, 0);
+  assert.equal(send(-40), 0.5);
+  now += 2000;
+  assert.equal(meter.snapshot().available, false);
+  assert.equal(meter.snapshot().level, 0);
+  assert.equal(send(-10), 0.5);
+  meter.update({ rms: 0.1, peak: 0.1, sourceActive: false });
+  assert.equal(meter.snapshot().level, 0);
+  assert.equal(send(-40), 0.5);
+});
+
+test("adaptive levels stay bounded at the noise floor and digital full scale", () => {
+  for (const db of [-60, -59, -1, 0]) {
+    const meter = createAudioMeter();
+    const rms = 10 ** (db / 20);
+    meter.update({ rms, peak: 1 });
+    const result = meter.snapshot();
+    assert.ok(result.level >= 0 && result.level <= 1);
+    assert.ok(result.peakLevel >= result.level && result.peakLevel <= 1);
+    assert.ok(result.rangeFloorDb >= result.floorDb);
+    assert.ok(result.rangeCeilingDb <= result.ceilingDb);
+  }
 });
 
 test("invalid audio samples and credentials are rejected", () => {
@@ -65,6 +130,10 @@ test("invalid audio samples and credentials are rejected", () => {
   for (const responseExponent of [0, -1, NaN, Infinity]) {
     assert.throws(() => createAudioMeter({ responseExponent }));
   }
+  for (const adaptiveRangeDb of [0, -1, NaN, Infinity]) {
+    assert.throws(() => createAudioMeter({ adaptiveRangeDb }));
+  }
+  assert.throws(() => createAudioMeter({ adaptive: "true" }));
 });
 
 test("real audio HTTP endpoints accept authenticated levels and serve ESP8266 JSON", async () => {

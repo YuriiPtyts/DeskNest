@@ -110,6 +110,8 @@ NOTES_DIRECTORY=notes
 AUDIO_INGEST_TOKEN=YOUR_RANDOM_SHARED_AUDIO_TOKEN
 AUDIO_FLOOR_DB=-60
 AUDIO_CEILING_DB=0
+AUDIO_ADAPTIVE=true
+AUDIO_ADAPTIVE_RANGE_DB=12
 AUDIO_RESPONSE_EXPONENT=0.65
 ```
 
@@ -123,9 +125,10 @@ countdowns. Existing installations without `CALENDAR_TIME_ZONE` retain Warsaw ti
 from the server itself, or set a specific local interface address. Hardware
 clients use `http://YOUR_SERVER_LAN_IP:3000`, not `0.0.0.0`.
 
-Audio settings are only needed for the optional meter. Its defaults make
-−40 dB audio visible at about half scale, retain loud-sound headroom, and clear
-stale readings. See [audio setup and tuning](docs/AUDIO_METER.md).
+Audio settings are only needed for the optional meter. Its default 12 dB
+adaptive window follows overall volume slowly, making small changes visible
+at both quiet and loud volumes. Silence and stale readings clear the bar.
+See [audio setup and tuning](docs/AUDIO_METER.md).
 
 **Telegram:** create a bot with [@BotFather](https://t.me/BotFather) using
 `/newbot` and save its token. Private chats work with ordinary text messages.
@@ -366,11 +369,11 @@ The optional pipeline is:
 Mac system audio → RMS/peak samples → Node.js server → ESP8266 → LED strip
 ```
 
-The Mac sends numeric measurements at up to 20 Hz. The server applies a
-quiet-signal response curve, and the ESP8266 blends RMS with peaks for lively
-motion. Defaults are 50 addressable pixels, D4/GPIO2, 10 ms attack, and 60 ms
-release; adjust the pixel count and wiring for your strip. The helper does
-not send or save audio recordings.
+The Mac sends numeric measurements at up to 20 Hz. The server expands small
+changes using an adaptive range, and the ESP8266 follows mostly RMS with a
+small peak contribution. Defaults are 50 addressable pixels, D4/GPIO2,
+10 ms attack, and 40 ms release; adjust the pixel count and wiring for your
+strip. The helper does not send or save audio recordings.
 
 Follow the [complete audio meter guide](docs/AUDIO_METER.md) for recording
 permission, shared-token setup, firmware, wiring, and sensitivity controls.
