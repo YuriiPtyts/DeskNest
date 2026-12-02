@@ -19,7 +19,7 @@ constexpr bool REVERSE_STRIP = false; // True if DIN is at the physical top.
 // WS2811 / SK6812 RGB: try NEO_RGB if red/green colors are swapped.
 // SK6812 RGBW: change NEO_GRB to NEO_GRBW (white is kept off).
 constexpr neoPixelType PIXEL_TYPE = NEO_GRB + NEO_KHZ800;
-constexpr unsigned long POLL_INTERVAL_MS = 40;
+constexpr unsigned long POLL_INTERVAL_MS = 20; // Up to 50 GET requests per second.
 constexpr unsigned long FRAME_INTERVAL_MS = 20;
 constexpr unsigned long LOCAL_STALE_MS = 1500;
 constexpr float PEAK_WEIGHT = 0.10f;
@@ -126,8 +126,8 @@ void setup() {
 void loop() {
   const unsigned long now = millis();
   if (now - lastPoll >= POLL_INTERVAL_MS) {
+    lastPoll = now;
     pollAudioLevel();
-    lastPoll = millis();
   }
   if (WiFi.status() != WL_CONNECTED || !receivedData || millis() - lastValidResponse >= LOCAL_STALE_MS) {
     targetLevel = 0;

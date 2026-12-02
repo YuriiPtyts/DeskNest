@@ -6,7 +6,7 @@ Mac system audio
 DeskNest Audio Meter.app → RMS/peak numbers only
       ↓ authenticated POST /audio-level, up to 20 times/second
 Node.js on the Pi → in-memory level + stale detection
-      ↑ GET /audio-level, up to 25 times/second
+      ↑ GET /audio-level, up to 50 times/second
 ESP8266 → green bottom → yellow middle → red top
 ```
 
@@ -221,12 +221,15 @@ arduino-cli upload --port YOUR_ESP8266_PORT --fqbn esp8266:esp8266:nodemcuv2 esp
 
 Select the ESP8266 port, rather than the existing ESP32 display. The sketch
 uses ArduinoJson 7. Open Serial Monitor at **115200 baud** to see levels and
-HTTP errors. The strip combines 90% RMS with 10% peak level, polls every 40 ms,
-and redraws every 20 ms. Its 10 ms attack and 40 ms release make beats jump
+HTTP errors. The strip combines 90% RMS with 10% peak level, targets a GET
+every 20 ms, and redraws every 20 ms. Its 10 ms attack and 40 ms release make beats jump
 quickly and fall between hits. Adjust `PEAK_WEIGHT`, `ATTACK_MS`, and
 `RELEASE_MS` near the top of the sketch to tune that motion. It fades out on
 server errors, stale input, or Wi-Fi loss. Actual report/poll rates also depend
-on network latency.
+on network latency. Polling is scheduled start-to-start so the request duration
+does not add an extra delay after every response. Only one request runs at a time.
+The Mac currently sends new measurements at up to 20 Hz, so some GET responses
+repeat the latest measurement while the LED animation redraws at up to 50 Hz.
 
 ## Files
 
