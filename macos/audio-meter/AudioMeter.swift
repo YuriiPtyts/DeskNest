@@ -23,6 +23,8 @@ final class AudioAccumulator: NSObject, SCStreamOutput, @unchecked Sendable {
     private var samples = 0
     private var peak = 0.0
     private var lastAudioAt = 0.0
+    private var lastRms = 0.0
+    private var lastPeak = 0.0
 
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .audio, CMSampleBufferDataIsReady(buffer),
@@ -61,9 +63,14 @@ final class AudioAccumulator: NSObject, SCStreamOutput, @unchecked Sendable {
     func takeSample() -> MeterSample {
         lock.lock()
         defer { lock.unlock() }
-        let rms = samples > 0 ? sqrt(squares / Double(samples)) : 0
-        let result = MeterSample(rms: min(1, rms), peak: min(1, max(peak, rms)),
-                                 sourceActive: ProcessInfo.processInfo.systemUptime - lastAudioAt < 0.5)
+        if samples > 0 {
+            lastRms = min(1, sqrt(squares / Double(samples)))
+            lastPeak = min(1, max(peak, lastRms))
+        }
+        // A faster reporting tick can fall between PCM callbacks; do not invent silence.
+        let active = ProcessInfo.processInfo.systemUptime - lastAudioAt < 0.5
+        let result = MeterSample(rms: active ? lastRms : 0, peak: active ? lastPeak : 0,
+                                 sourceActive: active)
         squares = 0
         samples = 0
         peak = 0
@@ -167,10 +174,12 @@ final class AudioMeterApp: NSObject, NSApplicationDelegate, SCStreamDelegate {
             stream = capture
             try await capture.startCapture()
             guard attempt == generation else { try? await capture.stopCapture(); return }
-            let interval = Double(max(50, min(500, config.reportIntervalMs ?? 50))) / 1000
-            timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            let interval = Double(max(20, min(500, config.reportIntervalMs ?? 20))) / 1000
+            let reportTimer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
                 Task { @MainActor in self?.publishLevel() }
             }
+            timer = reportTimer
+            RunLoop.main.add(reportTimer, forMode: .common)
             infoItem.title = "Capturing system audio; sending levels only"
             statusItem.button?.title = "VU live"
         } catch {

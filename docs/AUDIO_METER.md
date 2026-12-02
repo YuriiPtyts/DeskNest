@@ -4,7 +4,7 @@
 Mac system audio
       ↓ ScreenCaptureKit, captured locally
 DeskNest Audio Meter.app → RMS/peak numbers only
-      ↓ authenticated POST /audio-level, up to 20 times/second
+      ↓ authenticated POST /audio-level, up to 50 times/second
 Node.js on the Pi → in-memory level + stale detection
       ↑ GET /audio-level, up to 50 times/second
 ESP8266 → green bottom → yellow middle → red top
@@ -124,8 +124,11 @@ reachable. `VU HTTP 401` indicates mismatched tokens; 404 usually means the Pi
 is running an older server without the audio endpoint. Capture may need a retry
 after the Mac sleeps or recording permission changes.
 
-The helper reports every 50 ms by default. Change `reportIntervalMs` in its
-private configuration (50–500 ms), then quit and reopen the app to apply it.
+The helper targets one report every 20 ms by default (up to 50 per second).
+Change `reportIntervalMs` in its private configuration (20–500 ms), then quit
+and reopen the app to apply it. Reporting continues while the menu is open.
+If a tick falls between audio callbacks it repeats the latest measurement;
+no audio callbacks for 0.5 seconds marks capture inactive and clears the level.
 Changing this interval or server sensitivity does not require rebuilding.
 
 #### Permission is enabled but the helper still asks
@@ -228,8 +231,10 @@ quickly and fall between hits. Adjust `PEAK_WEIGHT`, `ATTACK_MS`, and
 server errors, stale input, or Wi-Fi loss. Actual report/poll rates also depend
 on network latency. Polling is scheduled start-to-start so the request duration
 does not add an extra delay after every response. Only one request runs at a time.
-The Mac currently sends new measurements at up to 20 Hz, so some GET responses
-repeat the latest measurement while the LED animation redraws at up to 50 Hz.
+The Mac and ESP8266 both target 50 Hz. Some GET responses can still repeat the
+latest measurement because capture, posting, and polling run independently.
+The helper permits only one POST in flight, so its effective rate also depends
+on the server's response time.
 
 ## Files
 

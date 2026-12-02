@@ -383,7 +383,7 @@ flowchart TD
     MAC["Mac AudioMeterMain.main() → AudioMeterApp"] --> CAPTURE["startCapture(): ScreenCaptureKit audio output"]
     CAPTURE --> SAMPLES["AudioAccumulator.stream(): sum squares + peak"]
     SAMPLES --> RMS["takeSample(): RMS/peak numbers"]
-    RMS --> POST["publishLevel(): POST /audio-level, up to 20 Hz"]
+    RMS --> POST["publishLevel(): POST /audio-level, up to 50 Hz"]
     POST --> AUTH["isAudioAuthorized(): bearer token check"]
     AUTH --> RECORD["recordAudioLevel() → meter.update()"]
     RECORD --> MEMORY["Store one validated sample in memory"]

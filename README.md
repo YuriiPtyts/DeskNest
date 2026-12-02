@@ -375,7 +375,7 @@ The optional pipeline is:
 Mac system audio → RMS/peak samples → Node.js server → ESP8266 → LED strip
 ```
 
-The Mac sends numeric measurements at up to 20 Hz. The server expands small
+The Mac sends numeric measurements at up to 50 Hz. The server expands small
 changes using an adaptive range, and the ESP8266 follows mostly RMS with a
 small peak contribution. Defaults are 50 addressable pixels, D4/GPIO2,
 10 ms attack, and 40 ms release; adjust the pixel count and wiring for your

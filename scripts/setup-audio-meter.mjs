@@ -32,7 +32,7 @@ if (!hasToken) {
 }
 const configPath = join(homedir(), "Library/Application Support/DeskNest/audio-meter.json");
 await mkdir(dirname(configPath), { recursive: true });
-await writeFile(configPath, JSON.stringify({ serverURL: serverURL.href, token, reportIntervalMs: 50 }, null, 2) + "\n", { mode: 0o600 });
+await writeFile(configPath, JSON.stringify({ serverURL: serverURL.href, token, reportIntervalMs: 20 }, null, 2) + "\n", { mode: 0o600 });
 
 const ledSecretsPath = join(root, "esp8266/audio_bar/secrets.h");
 try {
