@@ -1,13 +1,21 @@
 #include <ESP8266WiFi.h>
 #include <ESP8266HTTPClient.h>
+#include <ESP8266WebServer.h>
+#include <ESP8266mDNS.h>
+#include <WebSocketsServer.h>
 #include <ArduinoJson.h>
 #include <Adafruit_NeoPixel.h>
 #include <math.h>
+#include "direct_meter.h"
 
 #if __has_include("secrets.h")
 #include "secrets.h"
 #else
 #include "secrets.example.h"
+#endif
+
+#ifndef AUDIO_DIRECT_TOKEN
+#define AUDIO_DIRECT_TOKEN ""
 #endif
 
 // EDIT THIS: number of addressable pixels/groups, not necessarily physical LEDs.
@@ -37,6 +45,50 @@ unsigned long lastFrame = 0;
 unsigned long lastValidResponse = 0;
 unsigned long lastLog = 0;
 bool receivedData = false;
+ESP8266WebServer diagnostics(80);
+WebSocketsServer directSocket(81);
+DirectAudioMeter directMeter;
+uint32_t directFrames = 0, rateFrames = 0, rateStartedAt = 0, lastTelemetry = 0;
+float directRate = 0;
+bool mdnsReady = false;
+const char* directHeaders[] = {"X-DeskNest-Token"};
+
+String directSnapshot() {
+  const uint32_t now = millis();
+  JsonDocument data;
+  data["transport"] = directSocket.connectedClients() ? "direct-websocket" : "pi-polling";
+  data["available"] = directMeter.available(now);
+  data["level"] = directMeter.level(now);
+  data["peakLevel"] = directMeter.peakLevel(now);
+  data["db"] = directMeter.db(now);
+  data["receivedFrames"] = directFrames;
+  data["receivedPerSecond"] = directRate;
+  data["rangeFloorDb"] = directMeter.rangeFloor();
+  data["rangeCeilingDb"] = directMeter.rangeCeiling();
+  if (directFrames) data["sampleAgeMs"] = directMeter.age(now);
+  else data["sampleAgeMs"] = nullptr;
+  String json;
+  serializeJson(data, json);
+  return json;
+}
+
+void handleDirectAudio(uint8_t client, WStype_t type, uint8_t* payload, size_t length) {
+  if (type == WStype_CONNECTED) {
+    if (!strlen(AUDIO_DIRECT_TOKEN) || String(reinterpret_cast<char*>(payload)) != "/audio-level") directSocket.disconnect(client);
+    return;
+  }
+  if (type != WStype_TEXT && type != WStype_BIN) return;
+  if (!length || length > 512) return;
+  JsonDocument data;
+  if (deserializeJson(data, payload, length) || !data["rms"].is<double>() ||
+      !data["peak"].is<double>() || !data["sourceActive"].is<bool>()) return;
+  const uint32_t now = millis();
+  if (!directMeter.update(data["rms"].as<float>(), data["peak"].as<float>(), data["sourceActive"].as<bool>(), now)) return;
+  if (!directFrames) rateStartedAt = now;
+  directFrames++;
+  lastValidResponse = now;
+  receivedData = true;
+}
 
 void pollAudioLevel() {
   if (WiFi.status() != WL_CONNECTED) {
@@ -120,14 +172,50 @@ void setup() {
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   client.setNoDelay(true);
+  directSocket.begin();
+  directSocket.onValidateHttpHeader([](String name, String value) {
+    return !name.equalsIgnoreCase("X-DeskNest-Token") || (strlen(AUDIO_DIRECT_TOKEN) && value == AUDIO_DIRECT_TOKEN);
+  }, directHeaders, 1);
+  directSocket.onEvent(handleDirectAudio);
+  directSocket.enableHeartbeat(15000, 3000, 2);
+  diagnostics.on("/audio-level", HTTP_GET, []() {
+    diagnostics.sendHeader("Cache-Control", "no-store");
+    diagnostics.send(200, "application/json", directSnapshot());
+  });
+  diagnostics.begin();
   lastPoll = millis() - POLL_INTERVAL_MS;
 }
 
 void loop() {
+  directSocket.loop();
+  diagnostics.handleClient();
   const unsigned long now = millis();
-  if (now - lastPoll >= POLL_INTERVAL_MS) {
+  const bool direct = directSocket.connectedClients() > 0;
+  if (WiFi.status() == WL_CONNECTED && !mdnsReady) {
+    mdnsReady = MDNS.begin("desknest-audio");
+    if (mdnsReady) {
+      MDNS.addService("http", "tcp", 80);
+      MDNS.addService("ws", "tcp", 81);
+      Serial.printf("Direct audio: ws://%s:81/audio-level (desknest-audio.local)\n", WiFi.localIP().toString().c_str());
+    }
+  }
+  if (mdnsReady) MDNS.update();
+  if (WiFi.status() != WL_CONNECTED) mdnsReady = false;
+  if (direct) {
+    targetLevel = directMeter.level(now) * (1.0f - PEAK_WEIGHT) + directMeter.peakLevel(now) * PEAK_WEIGHT;
+  } else if (now - lastPoll >= POLL_INTERVAL_MS) {
     lastPoll = now;
     pollAudioLevel();
+  }
+  if (directFrames && now - rateStartedAt >= 1000UL) {
+    directRate = (directFrames - rateFrames) * 1000.0f / (now - rateStartedAt);
+    rateFrames = directFrames;
+    rateStartedAt = now;
+  }
+  if (direct && now - lastTelemetry >= 1000UL) {
+    String snapshot = directSnapshot();
+    directSocket.broadcastTXT(snapshot);
+    lastTelemetry = now;
   }
   if (WiFi.status() != WL_CONNECTED || !receivedData || millis() - lastValidResponse >= LOCAL_STALE_MS) {
     targetLevel = 0;

@@ -91,6 +91,9 @@ final class AudioMeterApp: NSObject, NSApplicationDelegate, SCStreamDelegate {
     private var starting = false
     private var generation = 0
     private var lastStatusAt = 0.0
+    private var socket: URLSessionWebSocketTask?
+    private var nextSocketAttemptAt = 0.0
+    private var directRate: Double?
     private let session: URLSession = {
         let options = URLSessionConfiguration.ephemeral
         options.timeoutIntervalForRequest = 1
@@ -140,7 +143,7 @@ final class AudioMeterApp: NSObject, NSApplicationDelegate, SCStreamDelegate {
         defer { starting = false }
         do {
             let config = try JSONDecoder().decode(MeterConfiguration.self, from: Data(contentsOf: configurationURL))
-            guard ["http", "https"].contains(config.serverURL.scheme ?? ""), !config.token.isEmpty else {
+            guard ["http", "https", "ws", "wss"].contains(config.serverURL.scheme ?? ""), !config.token.isEmpty else {
                 throw NSError(domain: "DeskNest", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid server URL or missing token"])
             }
             configuration = config
@@ -193,6 +196,9 @@ final class AudioMeterApp: NSObject, NSApplicationDelegate, SCStreamDelegate {
         generation += 1
         timer?.invalidate()
         timer = nil
+        socket?.cancel(with: .goingAway, reason: nil)
+        socket = nil
+        directRate = nil
         if let active = stream { try? await active.stopCapture() }
         stream = nil
         infoItem.title = "Stopped; LEDs clear after the stale timeout"
@@ -200,31 +206,87 @@ final class AudioMeterApp: NSObject, NSApplicationDelegate, SCStreamDelegate {
     }
 
     private func publishLevel() {
-        guard !posting, let config = configuration else { return }
+        guard !posting, stream != nil, let config = configuration else { return }
+        let direct = ["ws", "wss"].contains(config.serverURL.scheme ?? "")
+        let connection = direct ? directConnection(config) : nil
+        if direct && connection == nil { return }
         let sample = accumulator.takeSample()
+        let attempt = generation
         posting = true
         Task {
             defer { posting = false }
             do {
-                var request = URLRequest(url: config.serverURL, cachePolicy: .reloadIgnoringLocalCacheData)
-                request.httpMethod = "POST"
-                request.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
-                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                request.httpBody = try JSONEncoder().encode(sample)
-                let (_, response) = try await session.data(for: request)
-                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                let payload = try JSONEncoder().encode(sample)
+                var code = 204
+                if let connection {
+                    try await connection.send(.string(String(decoding: payload, as: UTF8.self)))
+                } else {
+                    var request = URLRequest(url: config.serverURL, cachePolicy: .reloadIgnoringLocalCacheData)
+                    request.httpMethod = "POST"
+                    request.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
+                    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    request.httpBody = payload
+                    let (_, response) = try await session.data(for: request)
+                    code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                }
+                guard attempt == generation else { return }
                 let now = ProcessInfo.processInfo.systemUptime
                 if now - lastStatusAt >= 1 {
                     lastStatusAt = now
                     let db = sample.rms > 0 ? max(-80, 20 * log10(sample.rms)) : -80
                     statusItem.button?.title = code == 204 ? "VU \(Int(db)) dB" : "VU HTTP \(code)"
-                    infoItem.title = code == 204 ? "Sending system-audio levels to the Pi" : "Server rejected levels: HTTP \(code)"
+                    if direct {
+                        infoItem.title = directRate.map { String(format: "ESP direct: %.1f readings/second received", $0) } ?? "Streaming system-audio levels directly to the ESP"
+                    } else {
+                        infoItem.title = code == 204 ? "Sending system-audio levels to the server" : "Server rejected levels: HTTP \(code)"
+                    }
                 }
             } catch {
+                guard attempt == generation else { return }
+                if let connection { closeDirectConnection(connection) }
                 statusItem.button?.title = "VU offline"
-                infoItem.title = "Cannot reach the Pi: \(error.localizedDescription)"
+                infoItem.title = "Cannot reach the audio destination: \(error.localizedDescription)"
             }
         }
+    }
+
+    private func directConnection(_ config: MeterConfiguration) -> URLSessionWebSocketTask? {
+        if let socket { return socket }
+        guard ProcessInfo.processInfo.systemUptime >= nextSocketAttemptAt else { return nil }
+        var request = URLRequest(url: config.serverURL)
+        request.setValue(config.token, forHTTPHeaderField: "X-DeskNest-Token")
+        let connection = session.webSocketTask(with: request)
+        socket = connection
+        connection.resume()
+        Task { await receiveDirectStatus(connection) }
+        return connection
+    }
+
+    private func receiveDirectStatus(_ connection: URLSessionWebSocketTask) async {
+        do {
+            while socket === connection {
+                let message = try await connection.receive()
+                let data: Data
+                switch message {
+                case .data(let bytes): data = bytes
+                case .string(let text): data = Data(text.utf8)
+                @unknown default: continue
+                }
+                guard socket === connection else { return }
+                if let status = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let rate = status["receivedPerSecond"] as? Double, rate.isFinite {
+                    directRate = rate
+                }
+            }
+        } catch { closeDirectConnection(connection) }
+    }
+
+    private func closeDirectConnection(_ connection: URLSessionWebSocketTask) {
+        guard socket === connection else { return }
+        connection.cancel(with: .goingAway, reason: nil)
+        socket = nil
+        directRate = nil
+        nextSocketAttemptAt = ProcessInfo.processInfo.systemUptime + 1
     }
 
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -232,6 +294,8 @@ final class AudioMeterApp: NSObject, NSApplicationDelegate, SCStreamDelegate {
             self.timer?.invalidate()
             self.timer = nil
             self.stream = nil
+            self.socket?.cancel(with: .goingAway, reason: nil)
+            self.socket = nil
             self.infoItem.title = "Capture stopped: \(error.localizedDescription)"
             self.statusItem.button?.title = "VU retry"
         }

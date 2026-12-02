@@ -1,4 +1,8 @@
-# Live Mac audio → Pi JSON → ESP8266 LED bar
+# Live Mac audio → ESP8266 LED bar
+
+For the lowest-latency path, use the **[direct WebSocket setup](DIRECT_AUDIO.md)**:
+Mac → ESP8266, with a persistent connection and ESP-side adaptive processing.
+The Pi relay described below remains supported.
 
 ```text
 Mac system audio
@@ -13,7 +17,7 @@ ESP8266 → green bottom → yellow middle → red top
 The Pi receives no PCM/audio recordings, performs no AI calls for this feature,
 and does not write readings to SQLite. The ESP8266 decides which pixels to light.
 
-## 1. Server
+## 1. Optional Pi relay
 
 The existing Express server exposes:
 
@@ -216,7 +220,7 @@ pin. Wire DIN at the bottom for the default green-to-red direction, or enable
 ```sh
 arduino-cli core update-index --additional-urls https://arduino.esp8266.com/stable/package_esp8266com_index.json
 arduino-cli core install esp8266:esp8266 --additional-urls https://arduino.esp8266.com/stable/package_esp8266com_index.json
-arduino-cli lib install "Adafruit NeoPixel" ArduinoJson
+arduino-cli lib install "Adafruit NeoPixel" ArduinoJson WebSockets@2.7.2
 arduino-cli compile --fqbn esp8266:esp8266:nodemcuv2 esp8266/audio_bar
 arduino-cli board list
 arduino-cli upload --port YOUR_ESP8266_PORT --fqbn esp8266:esp8266:nodemcuv2 esp8266/audio_bar
@@ -244,3 +248,4 @@ on the server's response time.
 - `scripts/build-audio-meter.mjs`: build/sign/install the Mac app.
 - `scripts/setup-audio-meter.mjs`: private configuration and optional SSH token setup.
 - `esp8266/audio_bar/`: polling firmware and configurable strip parameters.
+- `esp8266/audio_bar/direct_meter.h`: direct-stream validation and adaptive normalization.

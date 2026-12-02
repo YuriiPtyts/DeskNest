@@ -375,9 +375,16 @@ The optional pipeline is:
 Mac system audio → RMS/peak samples → Node.js server → ESP8266 → LED strip
 ```
 
-The Mac sends numeric measurements at up to 50 Hz. The server expands small
-changes using an adaptive range, and the ESP8266 follows mostly RMS with a
-small peak contribution. Defaults are 50 addressable pixels, D4/GPIO2,
+The recommended [direct mode](docs/DIRECT_AUDIO.md) sends measurements from the
+Mac straight to the ESP8266 over a persistent WebSocket, targeting 50 Hz:
+
+```text
+Mac system audio → WebSocket → ESP8266 adaptive meter → LED strip
+```
+
+The Pi relay above remains supported. Both modes expand small changes using
+an adaptive range and follow mostly RMS with a small peak contribution.
+Defaults are 50 addressable pixels, D4/GPIO2,
 10 ms attack, and 40 ms release; adjust the pixel count and wiring for your
 strip. The helper does not send or save audio recordings.
 

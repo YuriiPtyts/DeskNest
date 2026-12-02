@@ -11,6 +11,7 @@
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
-  <key>NSAudioCaptureUsageDescription</key><string>Measure system audio loudness for your DeskNest LED meter. Only numeric levels are sent to your Raspberry Pi.</string>
+  <key>NSAudioCaptureUsageDescription</key><string>Measure system audio loudness for your DeskNest LED meter. Only numeric levels are sent to your audio destination.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Send audio loudness measurements to your DeskNest server or LED controller on the local network.</string>
 </dict>
 </plist>

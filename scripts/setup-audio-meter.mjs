@@ -12,11 +12,11 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const args = new Map();
 for (let i = 2; i < process.argv.length; i++) {
   const key = process.argv[i];
-  args.set(key, key === "--launch" || key === "--login" ? true : process.argv[++i]);
+  args.set(key, ["--launch", "--login", "--configure-only"].includes(key) ? true : process.argv[++i]);
 }
-if (!args.get("--server")) throw new Error("Usage: node scripts/setup-audio-meter.mjs --server http://PI_IP:3000 [--pi user@host --identity KEY --pi-project PATH] [--launch] [--login]");
+if (!args.get("--server")) throw new Error("Usage: node scripts/setup-audio-meter.mjs --server http://SERVER:3000 or ws://ESP:81 [--pi user@host --identity KEY --pi-project PATH] [--launch] [--login] [--configure-only]");
 const serverURL = new URL("/audio-level", args.get("--server"));
-if (!["http:", "https:"].includes(serverURL.protocol)) throw new Error("Use an HTTP(S) server URL.");
+if (!["http:", "https:", "ws:", "wss:"].includes(serverURL.protocol)) throw new Error("Use an HTTP(S) server or WS(S) direct-audio URL.");
 
 const envPath = join(root, ".env");
 const original = await readFile(envPath, "utf8").catch((error) => { if (error.code === "ENOENT") return ""; throw error; });
@@ -35,14 +35,24 @@ await mkdir(dirname(configPath), { recursive: true });
 await writeFile(configPath, JSON.stringify({ serverURL: serverURL.href, token, reportIntervalMs: 20 }, null, 2) + "\n", { mode: 0o600 });
 
 const ledSecretsPath = join(root, "esp8266/audio_bar/secrets.h");
+let ledSecrets;
 try {
-  await readFile(ledSecretsPath);
+  ledSecrets = await readFile(ledSecretsPath, "utf8");
 } catch (error) {
   if (error.code !== "ENOENT") throw error;
   const displaySecrets = await readFile(join(root, "esp32/calendar_display/secrets.h"), "utf8").catch(() => "");
   const literal = (key, fallback) => new RegExp(key + '\\s*=\\s*("(?:\\\\.|[^"\\\\])*")').exec(displaySecrets)?.[1] ?? JSON.stringify(fallback);
-  await writeFile(ledSecretsPath, `#pragma once\n\nconst char* WIFI_SSID = ${literal("WIFI_SSID", "YOUR_WIFI_NAME")};\nconst char* WIFI_PASSWORD = ${literal("WIFI_PASSWORD", "YOUR_WIFI_PASSWORD")};\nconst char* AUDIO_SERVER_URL = ${JSON.stringify(serverURL.href)};\n`, { mode: 0o600 });
+  let pollingURL = serverURL.href;
+  if (["ws:", "wss:"].includes(serverURL.protocol)) {
+    pollingURL = new URL("/audio-level", JSON.parse(literal("SERVER_URL", "http://YOUR_PI_IP:3000/next"))).href;
+  }
+  ledSecrets = `#pragma once\n\nconst char* WIFI_SSID = ${literal("WIFI_SSID", "YOUR_WIFI_NAME")};\nconst char* WIFI_PASSWORD = ${literal("WIFI_PASSWORD", "YOUR_WIFI_PASSWORD")};\nconst char* AUDIO_SERVER_URL = ${JSON.stringify(pollingURL)};\n`;
 }
+const directToken = "#define AUDIO_DIRECT_TOKEN " + JSON.stringify(token);
+ledSecrets = /^#define\s+AUDIO_DIRECT_TOKEN\s+.*$/m.test(ledSecrets)
+  ? ledSecrets.replace(/^#define\s+AUDIO_DIRECT_TOKEN\s+.*$/m, () => directToken)
+  : ledSecrets.trimEnd() + "\n" + directToken + "\n";
+await writeFile(ledSecretsPath, ledSecrets, { mode: 0o600 });
 
 // Transfer only the audio token, over SSH stdin. Other Pi credentials stay local.
 if (args.get("--pi")) {
@@ -59,6 +69,12 @@ if (args.get("--pi")) {
   });
 }
 
+if (args.get("--configure-only")) {
+  console.log("Configuration:", configPath);
+  console.log("Audio destination:", serverURL.href);
+  console.log("Shared audio credentials saved privately.");
+  process.exit(0);
+}
 const { stdout } = await exec(process.execPath, [join(root, "scripts/build-audio-meter.mjs"), "--install"], { timeout: 150000 });
 const app = stdout.trim();
 if (args.get("--login")) {

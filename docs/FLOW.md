@@ -384,6 +384,10 @@ flowchart TD
     CAPTURE --> SAMPLES["AudioAccumulator.stream(): sum squares + peak"]
     SAMPLES --> RMS["takeSample(): RMS/peak numbers"]
     RMS --> POST["publishLevel(): POST /audio-level, up to 50 Hz"]
+    RMS --> SOCKET["directConnection(): persistent WebSocket, up to 50 Hz"]
+    SOCKET --> DIRECT["ESP handleDirectAudio(): token-checked raw RMS/peak"]
+    DIRECT --> ADAPT["DirectAudioMeter: local adaptive normalization"]
+    ADAPT --> DRAW
     POST --> AUTH["isAudioAuthorized(): bearer token check"]
     AUTH --> RECORD["recordAudioLevel() → meter.update()"]
     RECORD --> MEMORY["Store one validated sample in memory"]
@@ -401,6 +405,12 @@ Only numeric levels leave the Mac. JSON GET handling has no database or AI
 work. The Pi expires samples after two seconds; firmware fades to black on
 unavailable data, invalid JSON, Wi-Fi loss, or HTTP failures. See
 [AUDIO_METER.md](AUDIO_METER.md) for permissions, configuration, and wiring.
+For direct mode, `receiveDirectStatus()` reads ESP-side rate telemetry and
+`closeDirectConnection()` schedules reconnects. `directSnapshot()` exposes
+the embedded meter's diagnostics. The ESP's `handleDirectAudio()` validates
+samples and `DirectAudioMeter.update()` performs normalization; it supplies
+`available()`, `age()`, `level()`, `peakLevel()`, `db()`, `rangeCeiling()`, and
+`rangeFloor()`. See [DIRECT_AUDIO.md](DIRECT_AUDIO.md) for setup.
 
 ## Function inventory
 
