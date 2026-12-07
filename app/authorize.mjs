@@ -1,9 +1,13 @@
 import "dotenv/config";
 import http from "node:http";
 import { randomBytes } from "node:crypto";
-import { google } from "googleapis";
+import * as google from "googleapis/build/src/apis/calendar/index.js";
 
 const redirectUri = "http://127.0.0.1:3000/callback";
+
+if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
+  throw new Error("Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env, then run this command from the DeskNest project folder.");
+}
 
 const auth = new google.auth.OAuth2(
   process.env.GOOGLE_CLIENT_ID,
@@ -49,6 +53,13 @@ const server = http.createServer(async (req, res) => {
   } finally {
     server.close();
   }
+});
+
+server.on("error", (error) => {
+  console.error(error.code === "EADDRINUSE"
+    ? "Port 3000 is already in use. Stop the local DeskNest server, then run node app/authorize.mjs again."
+    : `Could not start the authorization callback listener: ${error.code || "unknown error"}`);
+  process.exitCode = 1;
 });
 
 server.listen(3000, "127.0.0.1", () => {
