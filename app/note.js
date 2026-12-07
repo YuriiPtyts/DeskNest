@@ -1,4 +1,4 @@
-import Database from "better-sqlite3";
+import db from "./database.js";
 import removeMarkdown from "remove-markdown";
 import { randomBytes, randomUUID } from "node:crypto";
 import { watch } from "node:fs";
@@ -12,11 +12,6 @@ import {
   getNotesDirectory,
   listNoteFiles,
 } from "./fs.js";
-
-const db = new Database("desknest.db");
-
-// Improve read/write concurrency.
-db.pragma("journal_mode = WAL");
 
 // Create a table.
 db.exec(`
@@ -298,7 +293,7 @@ function creationKey(owner) {
   return `${owner.chatId}:${owner.userId}`;
 }
 
-// Wait for this user's next text message, with a Back button to leave the flow.
+// Wait for this user's text, screenshot/photo, or voice message.
 export function beginNoteCreation(owner) {
   for (const [key, pending] of pendingCreations) {
     if (pending.expiresAt <= Date.now()) pendingCreations.delete(key);
@@ -313,7 +308,7 @@ export function beginNoteCreation(owner) {
   pendingCreations.set(key, { token, expiresAt: Date.now() + PICKER_LIFETIME });
   return {
     messages: [{
-      text: "What should your note contain?\nSend your instructions, or tap Back to cancel.",
+      text: "What should your note contain?\nSend your instructions as text, a screenshot/photo, or a voice message, or tap Back to cancel.",
       reply_markup: { inline_keyboard: [[{
         text: "‹ Back",
         callback_data: `notes:create:back:${token}`,
@@ -323,9 +318,15 @@ export function beginNoteCreation(owner) {
 }
 
 // Consume the pending prompt before starting AI work so it handles one message.
-export function consumeNoteCreation(owner) {
+export function pendingNoteCreation(owner) {
+  const pending = pendingCreations.get(creationKey(owner));
+  return pending && pending.expiresAt > Date.now() ? pending.token : null;
+}
+
+export function consumeNoteCreation(owner, token) {
   const key = creationKey(owner);
   const pending = pendingCreations.get(key);
+  if (token !== undefined && pending?.token !== token) return false;
   pendingCreations.delete(key);
   return Boolean(pending && pending.expiresAt > Date.now());
 }

@@ -89,10 +89,14 @@ flowchart TD
     CALLBACK -.->|"error"| NOTEERR
     ROUTE -->|"ordinary text"| MANAGERINPUT["calendar.handleCalendarInput(text, owner)"]
     MANAGERINPUT -->|"calendar day / edit input"| RESULT
-    MANAGERINPUT -->|"no pending management input"| PENDING{"consumeNoteCreation(owner)?"}
-    PENDING -->|"yes"| GENERATE
-    PENDING -->|"no"| PENDINGEVENT{"consumeEventCreation(owner)?"}
-    PENDINGEVENT -->|"yes"| EVENTGENERATE
+    MANAGERINPUT -->|"no pending management input"| PENDING{"pendingNoteCreation(owner)?"}
+    PENDING -->|"yes"| NOTEINPUT["createFromMessage(): read text/media, verify token, consume prompt"]
+    NOTEINPUT --> GENERATE
+    PENDING -->|"no"| PENDINGEVENT{"pendingEventCreation(owner)?"}
+    PENDINGEVENT -->|"yes"| MEDIAEVENT["createFromMessage(): read text/media, verify token, consume prompt"]
+    MEDIAEVENT --> EVENTGENERATE
+    ROUTE -->|"photo, image document, or voice"| MEDIA["Shared readMessageInput() for the active creation prompt"]
+    MEDIA --> PENDING
     PENDINGEVENT -->|"no"| CHAT["gemini.askAi(message)"]
     CHAT --> CHUNKS["output_text → chunks of up to 4000 → ctx.reply()"]
     UPDATE -.->|"unhandled handler error"| CATCH["bot.catch() logs the error"]
@@ -109,6 +113,11 @@ Guided creation is keyed by `creationKey(owner)` (user + chat). A prompt is
 consumed before AI work begins, so only one message is used. `/start`, `/read`,
 `/delete`, and `/add_event` cancel a pending creation. A direct `/create <instructions>` also
 cancels any older prompt before generating the new note.
+Screenshot/photo and voice inputs use the same path as text. Downloads happen
+before consuming a creation prompt, with its exact token checked afterward;
+failed downloads leave it open and cancelled/replaced downloads cannot create
+a note or event. Image documents use their actual supported MIME type. AI
+requests carry captions and inline media in a v1 `user_input` content envelope.
 Event input is keyed by `eventCreationKey(owner)` and follows the same
 begin/consume/cancel pattern. The bot cancels the other input mode when starting
 note or event creation. `/start`, `/read`, and `/delete` leave either mode.
@@ -269,7 +278,7 @@ flowchart TD
 flowchart TD
     COMMAND["/add_event"] --> INPUT{"Description supplied?"}
     INPUT -->|"no"| BEGIN["beginEventCreation(owner): save token + prompt + Back"]
-    BEGIN --> NEXT["Next text → consumeEventCreation(owner)"]
+    BEGIN --> NEXT["Next text/media → createFromMessage(): verify and consume creation token"]
     NEXT --> GENERATOR["bot.addEventFromDescription(ctx, description)"]
     INPUT -->|"yes"| GENERATOR
     BEGIN --> BACK["Back callback → handleEventCallback()"]
@@ -412,6 +421,37 @@ samples and `DirectAudioMeter.update()` performs normalization; it supplies
 `available()`, `age()`, `level()`, `peakLevel()`, `db()`, `rangeCeiling()`, and
 `rangeFloor()`. See [DIRECT_AUDIO.md](DIRECT_AUDIO.md) for setup.
 
+## 12. Expense intake, reporting, and editing
+
+```mermaid
+flowchart TD
+    COMMAND["/add_expenses"] --> PROMPT["beginExpenseCreation(): owner-scoped prompt + Back"]
+    PROMPT --> INPUT["Text, voice, or receipt photo"]
+    PROMPT --> ALBUM["Album updates → queueExpenseAlbum(): scoped collection + replay checks"]
+    ALBUM --> BATCH["processExpenseAlbum(): ordered captions + up to 10 images / 20 MB"]
+    BATCH --> ROUTE
+    INPUT --> BOT["readMessageInput(): bounded Telegram download into memory"]
+    BOT --> ROUTE["addExpensesFromMessage() → handleExpenseInput()"]
+    ROUTE --> AI["extractExpenses(): multimodal JSON schema"]
+    AI --> VALIDATE["parseExpenseJson() + validatedExpense(): exact money/date/currency"]
+    VALIDATE --> SAVE["addExpenses(): transactional batch + source-message deduplication"]
+    SAVE --> DB["Shared SQLite: expenses table, user + chat scope"]
+    REPORT["/expenses PERIOD"] --> RANGE["parseExpenseRange() → listExpenses()"]
+    DB --> RANGE
+    RANGE --> TOTAL["Per-currency totals + paginated entries"]
+    MANAGE["/delete_expenses or /change_expenses"] --> MENU["expensesCommand() → handleExpenseCallback()"]
+    MENU --> DELETE["deleteExpense(): owner/version checked"]
+    MENU --> EDIT["extractExpenseChanges() → changeExpense(): validated patch"]
+    DELETE --> DB
+    EDIT --> DB
+```
+
+`app/database.js` owns the shared WAL-mode SQLite connection. Notes and expenses
+use the same database while financial rows remain scoped to user and chat.
+Attachment bytes are transient; only normalized fields and source metadata are
+saved. Pending input tokens and record versions prevent cancelled or stale
+requests from writing over newer state. See [EXPENSES.md](EXPENSES.md).
+
 ## Function inventory
 
 ### `app/server.js`
@@ -429,14 +469,22 @@ process alive after Telegram polling stops.
 | `runBot()` | Start note indexing/watching, register the menu, and start the Telegram runner. |
 | `stopBot()` | Abort startup, stop Telegram polling, and release note watchers/timers. |
 | `authorizeUser()` | Enforce the allowlist before any handlers run. |
-| `ownerOf()` | Extract the sender/chat identifiers passed to note/calendar functions. |
-| `cancelPendingInput()` | Leave both note and calendar input modes. |
+| `ownerOf()` | Extract sender/chat identifiers for notes, calendar, and expenses. |
+| `cancelPendingInput()` | Leave note, calendar, and expense input modes. |
 | `replyText()` | Send long text in Unicode-safe Telegram-sized chunks. |
 | `printResult()` | Send a string or returned messages and optional picker edit. |
 | `reportError()` | Convert module errors, missing details, and permissions into readable replies. |
 | `executeCommand()` | Run a command action, print its result, and handle its errors. |
 | `createNoteFromInstructions()` | Generate Markdown, save the note, and reply with its title/path. |
 | `addEventFromDescription()` | Call event creation and send its success/conflict response. |
+| `hasMessageAttachment()` | Detect voice, photo, and document input without consuming a creation prompt. |
+| `readMessageInput()` | Normalize text/captions and download bounded voice/photo/image-file bytes without leaking Telegram URLs; shared by expenses, notes, and events. |
+| `createFromMessage()` | Capture note/event prompt identity, download input, consume only that prompt, and route multimodal content to creation. |
+| `addExpensesFromMessage()` | Capture the input token and route normalized media/text into the expense workflow. |
+| `queueExpenseAlbum()` | Collect Telegram album members by user/chat/group, deduplicate updates, settle a short quiet period, and warn on late members. |
+| `closeExpenseAlbum()` | Release the collection timer and retain a bounded short-lived replay marker. |
+| `cancelExpenseAlbums()` | Cancel a user's pending album collection without affecting other owners. |
+| `processExpenseAlbum()` | Download ordered receipt images, enforce a total-size cap, retain captions, and submit one token-checked batch. |
 | First `bot.use()` middleware | Enforce the Telegram user allowlist before routing any updates. |
 | `/start`, `/help`, `/status` handlers | Welcome, command guide, uptime. |
 | `/create` handler | Start a guided prompt or generate a note from supplied instructions. |
@@ -444,8 +492,10 @@ process alive after Telegram polling stops.
 | `/delete_event`, `/change_event` handlers | Call calendar functions and render their returned lists/prompts. |
 | `/read`, `/delete` handlers | Call note command functions and print their results. |
 | `/sync_notes` handler | Refresh metadata from the local synchronized folder. |
-| `callback_query` handler | Acknowledge a click; delegate to note or event callback functions. |
-| `message` handler | Consume pending note/event instructions, or handle general Gemini chat. |
+| `/add_expenses` handler | Open a multimodal prompt or save directly supplied text. |
+| `/expenses`, `/delete_expenses`, `/change_expenses` handlers | Open period prompts and scoped entry menus. |
+| `callback_query` handler | Acknowledge a click; delegate to note, event, or expense callbacks. |
+| `message` handler | Route expense media/text, calendar inputs, note/event creation, or general chat. |
 | `bot.catch()` callback | Log unhandled bot errors. |
 
 ### `app/gemini.js`
@@ -453,16 +503,58 @@ process alive after Telegram polling stops.
 | Function | Responsibility |
 | --- | --- |
 | `askAi()` | Request a plain-text chat answer. |
-| `makeNoteWithAi()` | Request a Markdown note matching the user's instructions. |
+| `makeNoteWithAi()` | Request Markdown from text instructions, screenshots/photos, and voice messages. |
+| `messageContent()` | Preserve string input for text and use a v1 user-input content envelope for image/audio plus captions. |
 | `createNewCalendarEvent()` | Request schema-constrained event JSON and return the raw response. |
 | `createCalendarEventPatch()` | Request schema-constrained data for one field and return the raw response. |
 | `jsonResponseFormat()` | Build the Interactions API's JSON-schema response format. |
 | `timedBoundarySchema()` | Describe a timed start/end object in the AI response contract. |
+| `expenseContent()` | Combine an extraction prompt, caption/text, and inline image/audio content. |
+| `extractExpenses()` | Request schema-constrained expense rows from text, voice, or a receipt. |
+| `extractExpenseChanges()` | Request only the fields to change in an existing expense. |
 
 ### `app/bot-messages.js`
 
 Constants only: `COMMANDS`, `WELCOME_TEXT`, and `HELP_TEXT`. No request handling,
 calendar parsing, or date calculations live here.
+
+### `app/database.js` and `app/expense.js`
+
+`database.js` exports the shared connection with WAL and a busy timeout.
+`expense.js` creates the expense table and index, then exposes these operations:
+
+| Function | Responsibility |
+| --- | --- |
+| `expenseError()` | Build a readable expense-input error. |
+| `currencyDigits()` | Validate ISO currencies and obtain their decimal precision. |
+| `amountToMinor()` | Convert exact positive decimal strings into safe integer minor units. |
+| `decimalAmount()` | Convert stored minor units into an exact decimal string. |
+| `formatMoney()` | Format amounts and BigInt totals without float rounding. |
+| `validDate()` | Validate real YYYY-MM-DD dates. |
+| `localExpenseDate()` | Resolve the local date in the configured expense timezone. |
+| `shiftedDate()` | Move a date-only value by whole days without DST assumptions. |
+| `parseExpenseRange()` | Resolve days, Monday-based weeks, months, years, and inclusive date ranges. |
+| `expenseContext()` | Supply today's date, timezone, and fallback currency to AI. |
+| `parseExpenseJson()` | Decode AI output and surface clarification questions. |
+| `validatedExpense()` | Validate normalized date, amount, currency, description, and category. |
+| `ownerValues()` | Require and normalize both Telegram ownership identifiers. |
+| `expenseLine()` | Render one entry with its stable ID and exact amount. |
+| `addExpenses()` | Extract/validate a batch and save it transactionally, deduplicating source messages. |
+| `listExpenses()` | Return scoped, paginated entries and full-period totals grouped by currency. |
+| `findExpense()` | Read one entry belonging to the caller's user and chat. |
+| `deleteExpense()` | Delete a selected owned entry only if its version still matches. |
+| `changeExpense()` | Extract requested changes, validate them, and apply an optimistic-version update. |
+| `sessionKey()` | Identify a workflow by its user/chat pair. |
+| `storeSession()` | Bound/expire sessions and issue a new interaction token. |
+| `cancelExpenseInput()` | Cancel current input, optionally requiring its exact token. |
+| `pendingExpenseInput()` | Return the active input token for a text/media prompt. |
+| `pendingExpenseCreation()` | Return only an active add-expenses token so albums cannot target an edit or period prompt. |
+| `backButton()` | Build a token-bound cancellation/navigation button. |
+| `beginExpenseCreation()` | Open the prompt accepting text, voice, or a photo. |
+| `renderExpenseList()` | Render per-currency totals, entry buttons, and pagination. |
+| `expensesCommand()` | Open a period prompt or immediately render a supplied range. |
+| `handleExpenseInput()` | Process creation/edit/range input while retaining retryable prompts. |
+| `handleExpenseCallback()` | Verify owner/token/version, navigate, select, or delete an entry. |
 
 ### `app/audio.js`
 
@@ -503,6 +595,7 @@ The ESP8266 sketch uses `setup()`/`loop()`, `pollAudioLevel()`, and
 | `eventCreationKey()` | Identify pending event input by chat and user. |
 | `beginEventCreation()` | Store an event prompt and return its text and Back button. |
 | `consumeEventCreation()` | Consume one pending event description before AI processing. |
+| `pendingEventCreation()` | Return the unexpired creation token before downloading media, excluding management prompts. |
 | `cancelEventCreation()` | Cancel event input, optionally checking its prompt token. |
 | `handleEventCallback()` | Route creation Back or event-management clicks and return response data. |
 
@@ -555,7 +648,8 @@ The ESP8266 sketch uses `setup()`/`loop()`, `pollAudioLevel()`, and
 | `toPlainText()` | Convert Markdown and basic Obsidian wikilinks into readable text. |
 | `creationKey()` | Identify a pending creation by chat and user ID. |
 | `beginNoteCreation()` | Store a pending prompt and return its text and Back button. |
-| `consumeNoteCreation()` | Clear a prompt and report whether the next text should create a note. |
+| `consumeNoteCreation()` | Clear a matching prompt before AI work, rejecting replaced media input tokens. |
+| `pendingNoteCreation()` | Return the unexpired note-creation token before downloading media. |
 | `cancelNoteCreation()` | Cancel a prompt, optionally checking the Back button's token. |
 | `shorten()` | Compact labels without splitting Unicode characters. |
 | `textResult()` | Wrap a text message in the command result format. |

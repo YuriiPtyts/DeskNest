@@ -85,7 +85,7 @@ export function beginEventCreation(owner) {
   storeEventPrompt(owner, { kind: "create", token, expiresAt: Date.now() + EVENT_PROMPT_LIFETIME });
   return {
     messages: [{
-      text: "What event would you like to add?\nInclude the date, start time, and duration. Send the details, or tap Back to cancel.",
+      text: "What event would you like to add?\nInclude the date, start time, and duration. Send text, a screenshot/photo, or a voice message, or tap Back to cancel.",
       reply_markup: { inline_keyboard: [[{
         text: "‹ Back",
         callback_data: `calendar:create:back:${token}`,
@@ -94,10 +94,16 @@ export function beginEventCreation(owner) {
   };
 }
 
-export function consumeEventCreation(owner) {
+export function pendingEventCreation(owner) {
+  const pending = pendingEvents.get(eventCreationKey(owner));
+  return pending?.kind === "create" && pending.expiresAt > Date.now() ? pending.token : null;
+}
+
+export function consumeEventCreation(owner, token) {
   const key = eventCreationKey(owner);
   const pending = pendingEvents.get(key);
   if (pending?.kind !== "create") return false;
+  if (token !== undefined && pending.token !== token) return false;
   pendingEvents.delete(key);
   return Boolean(pending && pending.expiresAt > Date.now());
 }

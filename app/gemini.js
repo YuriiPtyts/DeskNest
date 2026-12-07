@@ -16,8 +16,17 @@ export async function askAi(message) {
 export async function makeNoteWithAi(message) {
   return ai.interactions.create({
     model: MODEL,
-    input: `Format as a Markdown note following the given requirements. ${message}`,
+    input: messageContent("Format as a Markdown note following the given requirements. Use the user's text, spoken instructions, and readable screenshot/photo content. Do not invent unreadable details.", message),
   });
+}
+
+function messageContent(prompt, input) {
+  if (typeof input === "string") return `${prompt} ${input}`;
+  const text = `${prompt}\nUser's instructions/caption: ${input.text || "(none)"}`;
+  if (!input.attachment) return text;
+  return [{ type: "user_input", content: [{ type: "text", text }, {
+    type: input.attachment.type, data: input.attachment.data, mime_type: input.attachment.mimeType,
+  }] }];
 }
 
 function jsonResponseFormat(properties, required) {
@@ -49,7 +58,8 @@ export async function createNewCalendarEvent(message, context) {
   const boundary = timedBoundarySchema(context.timeZone);
   return ai.interactions.create({
     model: MODEL,
-    input: `For given details, prepare a Google Calendar event using the JSON schema.
+    input: messageContent(`For given details, prepare a Google Calendar event using the JSON schema.
+Read the supplied screenshot/photo or listen to the voice message when present. Combine its details with the caption; do not invent unreadable or missing details.
 Use only the primary calendar. Do not return explanations or Markdown.
 "Now", "from now", and "starting now" provide BOTH the date and start time. Use the current instant below; they are not missing details.
 Choose timing="now_until" for an immediate start with an explicit end clock time (for example "from now until 23:30"). Set durationMinutes=null and end.dateTime to that deadline.
@@ -62,7 +72,7 @@ Use the correct UTC offset for absolute event times, including daylight saving. 
 Timezone: ${context.timeZone}. Today's local date: ${context.localDate}.
 Current local time in ${context.timeZone}: ${context.localNow}.
 Current UTC instant (the same moment, not a local clock reading): ${context.now}.
-User's instructions: ${message}`,
+`, message),
     response_format: jsonResponseFormat({
       calendarId: { type: "string", enum: ["primary"] },
       timing: { type: "string", enum: ["scheduled", "now_until", "now_for"], description: "scheduled: other starts; now_until: start immediately until an explicit deadline; now_for: start immediately for an explicit duration." },
@@ -105,6 +115,55 @@ Current local time in ${context.timeZone}: ${context.localNow}.
 Current UTC instant (the same moment, not a local clock reading): ${context.now}.
 Current event: ${JSON.stringify({ summary: event.summary, description: event.description, location: event.location, start: event.start, end: event.end })}
 User's instructions: ${message}`,
+    response_format: jsonResponseFormat({ ...fields, question: questionSchema }, [...Object.keys(fields), "question"]),
+  });
+}
+
+// Expense extraction accepts the same validated schema for text, voice, and photos.
+const expenseFields = {
+  date: { type: "string", description: "Expense date as YYYY-MM-DD." },
+  amount: { type: "string", description: "Positive decimal amount, using a dot, no currency symbol or thousands separators." },
+  currency: { type: "string", description: "Three-letter ISO currency code, for example PLN, EUR, USD." },
+  description: { type: "string", minLength: 1, maxLength: 200 },
+  category: { type: "string", minLength: 1, maxLength: 80 },
+};
+
+function expenseContent(prompt, input) {
+  const content = [{ type: "text", text: prompt + "\nUser's text/caption: " + (input.text || "(none)") }];
+  for (const attachment of input.attachments || (input.attachment ? [input.attachment] : [])) {
+    content.push({ type: attachment.type, data: attachment.data, mime_type: attachment.mimeType });
+  }
+  return [{ type: "user_input", content }];
+}
+
+export async function extractExpenses(input, context) {
+  return ai.interactions.create({
+    model: MODEL,
+    input: expenseContent(`Extract expenses from the supplied text, spoken audio, or receipt image. Return only the JSON schema.
+Today's local date: ${context.localDate}. Timezone: ${context.timeZone}. Default currency: ${context.defaultCurrency}.
+Use the user's explicit date/currency when supplied. Otherwise use a readable receipt's date/currency; if absent use today's date and the default currency.
+For text or voice, separate distinct purchases into separate expenses. For each receipt use ONE expense with its final paid total and merchant/purchase description; never double count items, subtotal, tax, tips, payment, and total.
+An album may contain several receipts: extract each distinct receipt as a separate expense. If multiple photos show the same receipt, its continuation, or an overlapping crop, combine those details and record that purchase only once. Do not silently skip an unreadable receipt; ask a question instead of partially saving an album.
+Use exact decimal strings for amounts. Do not invent amounts or unreadable details. Expenses must be positive; do not record income as spending.
+Use a short sensible category, such as Food, Transport, Groceries, Shopping, Bills, Health, or Other.
+If essential information is missing or unreadable, return expenses=[] and a short clarification question. Otherwise question="".`, input),
+    response_format: jsonResponseFormat({
+      expenses: { type: "array", items: { type: "object", properties: expenseFields, required: Object.keys(expenseFields) } },
+      question: questionSchema,
+    }, ["expenses", "question"]),
+  });
+}
+
+export async function extractExpenseChanges(input, current, context) {
+  const fields = Object.fromEntries(Object.entries(expenseFields).map(([key, schema]) => [key, { ...schema, type: ["string", "null"] }]));
+  return ai.interactions.create({
+    model: MODEL,
+    input: expenseContent(`Extract only the requested changes to one existing expense. Return the JSON schema, not explanations.
+Today's local date: ${context.localDate}. Timezone: ${context.timeZone}.
+Current expense: ${JSON.stringify(current)}.
+Return null for every unchanged field. Do not change unrelated fields or invent amounts. Resolve relative dates using today's local date.
+If the user provides a replacement receipt, use its paid total, not a sum of the total and its line items.
+If the requested change is unclear, leave fields null and ask a short question. Otherwise question="".`, input),
     response_format: jsonResponseFormat({ ...fields, question: questionSchema }, [...Object.keys(fields), "question"]),
   });
 }

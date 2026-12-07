@@ -14,6 +14,8 @@ over Wi-Fi and are optional; the system-audio capture helper requires macOS.
 - **Markdown notes:** local files with a SQLite index; optional two-way
   synchronization with an Obsidian vault using Syncthing.
 - **Google Calendar:** conflict-aware scheduling and live upcoming-event data.
+- **Expenses:** AI extraction from text, voice, or receipt photos; date-range
+  totals and selectable entries to edit or delete.
 - **ESP32 OLED:** event titles, countdowns, connection status, and two short
   rabbit animations.
 - **ESP8266 audio meter:** a green-to-red LED bar driven by system-audio levels,
@@ -24,6 +26,7 @@ over Wi-Fi and are optional; the system-audio capture helper requires macOS.
 - [Quick start](#quick-start)
 - [Bot commands](#bot-commands)
 - [Notes synchronization](docs/NOTES_SYNC.md)
+- [Expense tracking](docs/EXPENSES.md)
 - [Calendar OLED](#esp32-display) and [rabbit animation previews](docs/RABBIT_ANIMATION.md)
 - [Audio meter setup and tuning](docs/AUDIO_METER.md)
 - [Linux / Raspberry Pi deployment](#linux--raspberry-pi-deployment)
@@ -106,6 +109,8 @@ GOOGLE_CLIENT_SECRET=YOUR_GOOGLE_CLIENT_SECRET
 GOOGLE_REFRESH_TOKEN=YOUR_GOOGLE_REFRESH_TOKEN
 TZ=UTC
 CALENDAR_TIME_ZONE=UTC
+EXPENSE_CURRENCY=PLN
+EXPENSE_TIME_ZONE=UTC
 NOTES_DIRECTORY=notes
 AUDIO_INGEST_TOKEN=YOUR_RANDOM_SHARED_AUDIO_TOKEN
 AUDIO_FLOOR_DB=-60
@@ -208,7 +213,7 @@ instead of calling it at the top level.
 | `/start` | Welcome message and command shortcuts. |
 | `/help` | Detailed command guide. |
 | `/status` | Bot process uptime. |
-| `/create` | Ask what the note should contain. Send your instructions next, or tap **Back** to cancel. |
+| `/create` | Send note instructions as text, a screenshot/photo, or voice, or tap **Back** to cancel. |
 | `/create <instructions>` | Ask Gemini to create a Markdown note, save its file, and insert metadata into SQLite. |
 | `/read` | Clickable list of note titles. Tap one for plain-text content. |
 | `/read <keyword>` | Filter the title list by a case-insensitive substring. |
@@ -217,15 +222,50 @@ instead of calling it at the top level.
 | `/delete <keyword>` | Filter the deletion list by title. |
 | `/delete id:12` | Delete note ID 12 directly. |
 | `/sync_notes` | Refresh the local index from synchronized Markdown files. |
-| `/add_event` | Ask for event details. Send the description next, or tap **Back** to cancel. |
+| `/add_event` | Send event details as text, a screenshot/photo, or voice, or tap **Back** to cancel. |
 | `/add_event <description>` | Add an event directly after checking availability. Conflicts return alternative gaps. |
 | `/delete_event` | Ask for a day, then show clickable event titles. Tapping an event deletes it. |
 | `/delete_event <day>` | Open the deletion list directly for that day. |
 | `/change_event` | Ask for a day, select an event, select a field, and describe the change for AI. |
 | `/change_event <day>` | Open the event-editing list directly for that day. |
+| `/add_expenses` | Send text, voice, a receipt photo, or an album of up to 10 receipt photos. |
+| `/add_expenses <details>` | Extract and save one or more expenses from text. |
+| `/expenses <period>` | Show entries and totals by currency for a day, week, month, or inclusive date range. |
+| `/delete_expenses <period>` | Choose a saved expense to delete. |
+| `/change_expenses <period>` | Choose an expense, then describe its changes. |
 | Ordinary text | Independent Gemini chat response. |
 
 Aliases: `/create_note`, `/read_note`, and `/delete_note`.
+Expense aliases: `/check_expenses`, `/delete_expense`, and `/change_expense`.
+
+For several receipts, send `/add_expenses`, then send the photos together as
+one Telegram album (up to 10 images, 20 MB total). The bot parses them together
+and saves one batch, with one entry per distinct receipt. Overlapping photos
+of the same receipt are combined rather than counted as separate purchases.
+
+For example, `/expenses week` checks this Monday through Sunday;
+`/expenses 2026-12-01 2026-12-15` checks any inclusive date range. Expense commands
+with no period ask for one. Expenses are scoped to the sending user and chat,
+with exact integer money storage and separate totals for each currency.
+See [expense tracking](docs/EXPENSES.md) for all formats, media support, and setup.
+
+### Screenshots and voice for notes and events
+
+Send `/create` or `/add_event`, then send a screenshot/photo or Telegram voice
+message. Gemini uses the image/audio directly, together with any caption.
+Notes become Markdown; events still pass the normal timezone, required-details,
+and availability checks before anything is added to Google Calendar.
+
+- Screenshots may be Telegram photos or JPEG, PNG, WebP, or HEIC/HEIF image files.
+- Attachments are limited to **10 MB** and kept in memory, not saved as raw media.
+- Captions can add instructions, such as a date or duration missing from an image.
+- A photo/file caption beginning with `/create`, `/create_note`, or `/add_event`
+  starts that flow directly, for example `/add_event Tomorrow, for one hour`.
+- Failed downloads and unsupported files leave the prompt open for another try.
+  If AI extraction fails or asks for missing event details, reopen the command
+  and resend the complete information.
+- Back, another creation command, or `/start` can cancel a pending download;
+  it cannot feed its attachment into a newer prompt.
 
 Tapping `/create` in Telegram's command menu starts the guided flow; you do not
 need to type the command again. Its Back button cancels that prompt and shows
@@ -302,6 +342,8 @@ DeskNest/
 │   ├── bot.js                 # Telegram handlers and reply rendering
 │   ├── bot-messages.js        # Command descriptions, welcome text, help
 │   ├── audio.js               # Live loudness samples and normalization
+│   ├── database.js            # Shared SQLite connection
+│   ├── expense.js             # Expense extraction, storage, ranges, and menus
 │   ├── gemini.js              # AI requests
 │   ├── note.js                # Notes, metadata, plain text, title selection
 │   ├── fs.js                  # Markdown file operations
@@ -318,7 +360,8 @@ DeskNest/
 └── docs/                      # Flow image and full function diagrams
 ```
 
-The database is created relative to the **working directory**. Markdown files
+The database stores note metadata and the expense ledger, and is created
+relative to the **working directory**. Markdown files
 use `NOTES_DIRECTORY`, defaulting to the project's `notes/` folder. The `notes`
 table has `id`, `title`, `filename`, and `created_at`.
 
