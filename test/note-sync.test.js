@@ -54,6 +54,23 @@ test("synced Markdown imports, edits, renames, and deletions update local metada
         assert.equal((await note.syncNotes({ force: true })).total, 3);
         assert.equal(db.prepare("SELECT count(*) AS count FROM notes WHERE filename = ?").get(created.pathOfNote.split("/").at(-1)).count, 1);
 
+        // Creation and reconciliation must agree before the first watcher scan.
+        for (const [content, title] of [
+          ["---\\ntags: [test]\\n---\\n# Frontmatter Title\\n\\nBody", "Frontmatter Title"],
+          ["\\uFEFF\\r\\n# Unicode Привіт ###\\r\\nBody", "Unicode Привіт"],
+          ["\\n\\nPlain first line\\nBody", "Plain first line"],
+        ]) {
+          const result = await note.createNote({ output_text: content });
+          assert.equal(result.title, title);
+          const filename = result.pathOfNote.split("/").at(-1);
+          const before = byFilename(filename);
+          assert.equal(before.title, title);
+          await note.syncNotes({ force: true });
+          assert.equal(byFilename(filename).title, title);
+          assert.equal(byFilename(filename).id, before.id);
+          await note.deleteNote("id:" + before.id);
+        }
+
         await note.startNoteSync();
         await note.startNoteSync(); // Starting twice must not duplicate watchers.
         await writeFile(join(vault, "Imported Note.md"), "# Changed Title\\n\\nEdited from Obsidian.");

@@ -53,10 +53,8 @@ export async function createNote(response){
   if (typeof text !== "string" || !text.trim()) {
     throw new Error("The AI returned an empty note.");
   }
-  const newline = text.indexOf("\n");
-  
-  const title = normalizeTitle(newline === -1 ? text : text.slice(0, newline)) || "Untitled";
   const noteName = `note-${Date.now()}-${randomUUID()}.md`;
+  const title = syncedNoteTitle(text, noteName);
   
   const pathOfNote = await writeNote(
     noteName,
