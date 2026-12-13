@@ -21,6 +21,11 @@ if (!directory || !peerId || !/^[A-Z2-7]{7}(?:-[A-Z2-7]{7}){7}$/.test(peerId)) {
   try {
     const { stdout } = await execFileAsync("syncthing", ["cli", "config", "dump-json"], { maxBuffer: 4 * 1024 * 1024 });
     const config = JSON.parse(stdout);
+    const path = resolve(directory);
+    const existingFolder = config.folders.find((folder) => folder.id === folderId);
+    if (existingFolder && resolve(existingFolder.path) !== path) {
+      throw new Error("The desknest-notes folder already points somewhere else. Move it deliberately before reconfiguring.");
+    }
     const apiKey = config.gui.apiKey ?? config.gui.apikey;
     const address = config.gui.address.replace(/^0\.0\.0\.0:/, "127.0.0.1:");
     const base = `${config.gui.useTLS ? "https" : "http"}://${address}`;
@@ -44,12 +49,7 @@ if (!directory || !peerId || !/^[A-Z2-7]{7}(?:-[A-Z2-7]{7}){7}$/.test(peerId)) {
     peer.addresses = [...new Set([...(peer.addresses ?? ["dynamic"]), ...(peerAddress ? [peerAddress] : [])])];
     await request("PUT", `/rest/config/devices/${peerId}`, peer);
 
-    const path = resolve(directory);
     await mkdir(path, { recursive: true });
-    const existingFolder = config.folders.find((folder) => folder.id === folderId);
-    if (existingFolder && resolve(existingFolder.path) !== path) {
-      throw new Error("The desknest-notes folder already points somewhere else. Move it deliberately before reconfiguring.");
-    }
     const folder = existingFolder ?? await request("GET", "/rest/config/defaults/folder");
     Object.assign(folder, {
       id: folderId, label: "DeskNest Notes", path, type: "sendreceive",
