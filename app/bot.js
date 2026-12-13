@@ -271,6 +271,11 @@ bot.command("start", async (ctx) => {
 
 bot.command("help", (ctx) => replyText(ctx, HELP_TEXT));
 
+bot.command("cancel", async (ctx) => {
+  cancelPendingInput(ctx);
+  await ctx.reply({ text: "Pending input cancelled. Send /help to choose another command.\nNote or event actions already processing may still finish." });
+});
+
 bot.command("status", (ctx) => ctx.reply({
   text: `DeskNest is running.\nUptime: ${Math.floor(process.uptime() / 60)} minutes.`,
 }));

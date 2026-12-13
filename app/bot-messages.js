@@ -1,6 +1,7 @@
 export const COMMANDS = [
   { command: "start", description: "Welcome message and shortcuts" },
   { command: "help", description: "Explain all commands and examples" },
+  { command: "cancel", description: "Cancel pending note, event, or expense input" },
   { command: "status", description: "Check the bot's uptime" },
   { command: "create", description: "Create a note from text, a screenshot, or voice" },
   { command: "read", description: "Choose a note to read, or filter by title" },
@@ -29,6 +30,7 @@ export const WELCOME_TEXT = [
   "/delete_expenses — choose an expense to delete",
   "/change_expenses — edit an expense",
   "/help — explain all commands",
+  "/cancel — cancel pending input",
   "",
   "Or send a message to chat with AI.",
 ].join("\n");
@@ -39,6 +41,8 @@ export const HELP_TEXT = [
   "/start — Show the welcome message.",
   "/help — Show this guide.",
   "/status — Show whether the bot is running and its uptime.",
+  "/cancel — Cancel your pending note, event, or expense input in this chat, including queued receipt albums.",
+  "Note or event actions already processing may still finish; cancellation does not undo saved data.",
   "",
   "CREATE A NOTE",
   "/create — Then send text, a screenshot/photo, or a voice message. Back cancels.",

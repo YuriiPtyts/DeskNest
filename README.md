@@ -10,7 +10,7 @@ over Wi-Fi and are optional; the system-audio capture helper requires macOS.
 ## Features
 
 - **Telegram assistant:** AI chat, guided note/event creation, clickable lists,
-  editing, deletion, and an allowlist of authorized users.
+  editing, deletion, /cancel for pending input, and an allowlist of authorized users.
 - **Markdown notes:** local files with a SQLite index; optional two-way
   synchronization with an Obsidian vault using Syncthing.
 - **Google Calendar:** conflict-aware scheduling and live upcoming-event data.

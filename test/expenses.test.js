@@ -221,7 +221,7 @@ test("album failures do not save partial expenses and cancellation prevents dela
   assert.equal(expense.pendingExpenseCreation({ userId: 7, chatId: 77 }), originalToken);
 
   await message(albumPhoto("cancelled-before-ready", "one.jpg"));
-  await message("/start");
+  await message("/cancel");
   await message("/add_expenses");
   const newToken = expense.pendingExpenseCreation({ userId: 7, chatId: 77 });
   await message(albumPhoto("cancelled-before-ready", "two.jpg"));
@@ -234,7 +234,7 @@ test("album failures do not save partial expenses and cancellation prevents dela
   const before = downloads.length;
   await message(albumPhoto("cancelled-during-download", "delayed.jpg"));
   await waitUntil(() => downloads.length > before);
-  await message("/start"); release(); holdDownload = undefined;
+  await message("/cancel"); release(); holdDownload = undefined;
   await waitUntil(() => replies.some(reply => reply.text.includes("receipt album was cancelled")));
   assert.equal(count(), 0); assert.equal(requests.length, 0);
   assert.ok(logs.every(log => !log.includes("123456:test-token")));

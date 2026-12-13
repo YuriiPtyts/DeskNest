@@ -162,7 +162,7 @@ test("media download errors and invalid files preserve creation prompts, ownersh
 
 test("cancelled, expired, or replaced creation prompts cannot accept a delayed attachment", () => runScenario(`
   for (const command of ["/create", "/add_event"]) {
-    for (const navigation of ["back", "replace", "expire"]) {
+    for (const navigation of ["back", "replace", "expire", "cancel"]) {
       let release;
       downloadGate = new Promise(resolve => { release = resolve; });
       const prompt = (await message(command))[0];
@@ -171,6 +171,7 @@ test("cancelled, expired, or replaced creation prompts cannot accept a delayed a
       while (downloads.length === previousDownloads) await new Promise(resolve => setTimeout(resolve, 5));
       const realNow = Date.now;
       if (navigation === "back") await callback(prompt.reply_markup.inline_keyboard[0][0].callback_data);
+      if (navigation === "cancel") await message("/cancel");
       if (navigation === "replace") await message(command);
       if (navigation === "expire") Date.now = () => realNow() + 31 * 60 * 1000;
       release(); await pending; downloadGate = undefined;
@@ -183,4 +184,30 @@ test("cancelled, expired, or replaced creation prompts cannot accept a delayed a
       }
     }
   }
+`));
+
+test("cancel clears only the sender's pending input without AI or data writes", () => runScenario(`
+  const expense = await import(${JSON.stringify(new URL("../app/expense.js", import.meta.url).href)});
+  const other = { userId: 11, chatId: 77 };
+  for (const command of ["/create", "/add_event", "/add_expenses", "/expenses", "/change_event", "/delete_event"]) {
+    await message(command);
+    notes.beginNoteCreation(other);
+    const otherToken = notes.pendingNoteCreation(other);
+    const before = requests.length;
+    assert.deepEqual(await message("/cancel", 999), []);
+    assert.match((await message("/cancel"))[0].text, /cancelled/i);
+    assert.equal(requests.length, before);
+    assert.equal(notes.pendingNoteCreation(owner), null);
+    assert.equal(calendar.pendingEventCreation(owner), null);
+    assert.equal(expense.pendingExpenseInput(owner), null);
+    assert.equal(await calendar.handleCalendarInput("today", owner), null);
+    assert.equal(notes.pendingNoteCreation(other), otherToken);
+    assert.equal((await message("Hello"))[0].text, "Chat reply");
+    await message("/cancel", 11);
+    assert.equal(notes.pendingNoteCreation(other), null);
+  }
+  assert.match((await message("/cancel"))[0].text, /cancelled/i);
+  assert.equal(noteCount(), 0);
+  assert.equal(inserts.length, 0);
+  assert.equal(db.prepare("SELECT count(*) AS count FROM expenses").get().count, 0);
 `));
