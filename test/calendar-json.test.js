@@ -94,6 +94,36 @@ test("calendar AI uses structured output and rejects prose or missing details cl
     const changed = await calendar.changeCalendarEvent("existing", "time", "Move it to ten");
     assert.equal(changed.start.dateTime, event.requestBody.start.dateTime);
     assert.ok(requests.at(-1).response_format.schema.properties.start);
+
+    // JS Date.parse normalizes impossible dates and 24:00 into another day.
+    for (const [start, end] of [
+      ["2026-02-29T10:00:00+01:00", "2026-02-29T11:00:00+01:00"],
+      ["2026-04-31T10:00:00Z", "2026-04-31T11:00:00Z"],
+      ["2026-12-01T24:00:00Z", "2026-12-02T01:00:00Z"],
+      ["December 1, 2026 10:00:00Z", "December 1, 2026 11:00:00Z"],
+      ["2026-12-01T10:00:00", "2026-12-01T11:00:00"],
+      ["2026-12-01T10:00:00Z", "2026-12-01T24:00:00Z"],
+    ]) {
+      const body = { ...event.requestBody, start: { dateTime: start }, end: { dateTime: end } };
+      reply = JSON.stringify({ ...event, requestBody: body });
+      const saved = inserts.length, queried = queries.length, patched = patches.length;
+      await assert.rejects(calendar.addNewEvent("Meeting"), { code: "INVALID_CALENDAR_JSON" });
+      assert.equal(inserts.length, saved);
+      assert.equal(queries.length, queried);
+      reply = JSON.stringify({ start: body.start, end: body.end });
+      await assert.rejects(calendar.changeCalendarEvent("existing", "time", "Move it"));
+      assert.equal(patches.length, patched);
+    }
+    for (const [start, end] of [
+      ["2028-02-29T23:15:00.123+01:00", "2028-03-01T00:15:00.123+01:00"],
+      ["2026-12-01T23:30:00-05:30", "2026-12-02T00:30:00-05:30"],
+      ["2026-12-01T10:00:00Z", "2026-12-01T11:00:00Z"],
+    ]) {
+      reply = JSON.stringify({ ...event, requestBody: { ...event.requestBody,
+        start: { dateTime: start }, end: { dateTime: end } } });
+      assert.equal(await calendar.addNewEvent("Meeting"), "Completed.");
+      assert.equal(inserts.at(-1).requestBody.start.dateTime, start);
+    }
   `;
   try {
     await execFileAsync(process.execPath, ["--experimental-test-module-mocks", "--input-type=module", "-e", script], {
