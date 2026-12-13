@@ -583,7 +583,7 @@ export async function handleCalendarInput(input, owner) {
         session.events[session.selected] = null;
         return { messages: [{ text: "That event no longer exists." }, buildEventList(session)] };
       }
-      const message = ["EVENT_CONFLICT", "EVENT_DETAILS_REQUIRED", "INVALID_CALENDAR_JSON"].includes(error.code) ? error.message
+      const message = ["EVENT_CONFLICT", "EVENT_DETAILS_REQUIRED", "INVALID_CALENDAR_JSON", "AI_TEMPORARILY_UNAVAILABLE"].includes(error.code) ? error.message
         : Number(error.code ?? error.status) === 412
           ? "The event changed while editing. Tap Back and select it again."
           : "Could not apply that change. Send clearer instructions, or tap Back.";

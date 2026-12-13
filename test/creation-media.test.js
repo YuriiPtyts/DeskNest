@@ -11,7 +11,7 @@ const harness = `
   import { mock } from "node:test";
   import Database from ${JSON.stringify(import.meta.resolve("better-sqlite3"))};
   const requests = [], downloads = [], replies = [], inserts = [], logs = [];
-  let downloadGate, clarification = false, conflict = false;
+  let downloadGate, clarification = false, conflict = false, aiStatus = 200;
   console.error = (...args) => logs.push(args.join(" "));
   mock.module(${JSON.stringify(import.meta.resolve("googleapis/build/src/apis/calendar/index.js"))}, { namedExports: {
     auth: { OAuth2: class { setCredentials() {} } },
@@ -33,6 +33,7 @@ const harness = `
     }
     assert.ok(url.pathname.endsWith("/interactions"));
     const body = await request.json(); requests.push(body);
+    if (aiStatus !== 200) return Response.json({ error: { code: aiStatus, message: "synthetic private provider detail", status: "UNAVAILABLE" } }, { status: aiStatus });
     const prompt = typeof body.input === "string" ? body.input : body.input[0].content[0].text;
     let reply;
     if (prompt.startsWith("Format as a Markdown note")) reply = "# Captured note\\n\\nText extracted from screenshot or voice.";
@@ -46,6 +47,19 @@ const harness = `
       created: "2026-12-01T12:00:00Z", steps: [{ type: "model_output", content: [{ type: "text", text: reply }] }],
     }), { status: 200, headers: { "content-type": "application/json" } });
   };
+  // Keep the real SDK's response/error parsing, but omit retry sleeps in tests.
+  const { GoogleGenAI } = await import(${JSON.stringify(import.meta.resolve("@google/genai"))});
+  const interactionsGetter = Object.getOwnPropertyDescriptor(GoogleGenAI.prototype, "interactions").get;
+  const wrappedClients = new WeakSet();
+  mock.getter(GoogleGenAI.prototype, "interactions", function () {
+    const interactions = interactionsGetter.call(this);
+    if (!wrappedClients.has(interactions)) {
+      const create = interactions.create.bind(interactions);
+      interactions.create = (request, options) => create(request, { ...options, maxRetries: 0 });
+      wrappedClients.add(interactions);
+    }
+    return interactions;
+  });
   const { Bot } = await import(${JSON.stringify(import.meta.resolve("node-telegram-bot-api"))});
   let bot;
   const original = Bot.prototype.command;
@@ -238,4 +252,34 @@ test("unknown and foreign-bot commands cannot become AI instructions or consume 
   assert.match((await message("/create@desknest_test_bot"))[0].text, /What should your note contain/);
   assert.match((await message("Write a note"))[0].text, /Its title is Captured note/);
   assert.equal(noteCount(), 1);
+`));
+
+test("temporary AI failures explain retrying without leaking provider details or saving data", () => runScenario(`
+  for (const status of [503, 429]) {
+    aiStatus = status;
+    for (const command of ["Hello", "/create Write a note", "/add_event Dentist tomorrow", "/add_expenses Coffee 12 PLN"]) {
+      const reply = (await message(command))[0].text;
+      assert.match(reply, /AI.*busy|AI.*rate.limit/i);
+      assert.match(reply, /try again|resend|reopen/i);
+      assert.ok(!reply.includes("synthetic private provider detail"));
+      assert.ok(!reply.includes("test-key"));
+    }
+  }
+  assert.equal(noteCount(), 0);
+  assert.equal(inserts.length, 0);
+  assert.equal(db.prepare("SELECT count(*) AS count FROM expenses").get().count, 0);
+  assert.equal(requests.length, 8);
+  assert.ok(logs.every(log => !log.includes("synthetic private provider detail")));
+  const gemini = await import(${JSON.stringify(new URL("../app/gemini.js", import.meta.url).href)});
+  const context = { timeZone: "Europe/Warsaw", localDate: "2026-12-10", defaultCurrency: "PLN" };
+  for (const edit of [
+    () => gemini.createCalendarEventPatch({ summary: "Dentist" }, "summary", "Rename", context),
+    () => gemini.extractExpenseChanges({ text: "Change amount to 15" }, { amount: "12.00" }, context),
+  ]) await assert.rejects(edit(), { code: "AI_TEMPORARILY_UNAVAILABLE" });
+  aiStatus = 400;
+  await message("/cancel");
+  assert.equal((await message("Invalid request"))[0].text, "Please try again in a moment.");
+  aiStatus = 200;
+  await message("/cancel");
+  assert.equal((await message("Recovered"))[0].text, "Chat reply");
 `));

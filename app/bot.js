@@ -65,7 +65,7 @@ async function printResult(ctx, result) {
 async function reportError(ctx, error, fallback) {
   console.error("Bot action failed:", error.message);
   let text = fallback;
-  if (error.code === "MESSAGE_INPUT_ERROR" || error.code === "EXPENSE_INPUT_ERROR") {
+  if (["MESSAGE_INPUT_ERROR", "EXPENSE_INPUT_ERROR", "AI_TEMPORARILY_UNAVAILABLE"].includes(error.code)) {
     text = error.message;
   } else if (error.code === "EVENT_DETAILS_REQUIRED") {
     text = `${error.message}\n\nTap /add_event and send the complete event details.`;

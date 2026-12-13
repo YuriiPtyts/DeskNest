@@ -4,17 +4,30 @@ import { GoogleGenAI } from "@google/genai";
 const MODEL = "gemini-3.5-flash-lite";
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
+async function createInteraction(request) {
+  try {
+    return await ai.interactions.create(request);
+  } catch (error) {
+    if ([429, 503].includes(Number(error.status))) {
+      throw Object.assign(new Error("The AI service is busy or rate-limited. Wait a moment, then try again. For notes, events, or expenses, reopen the command and resend the details."), {
+        code: "AI_TEMPORARILY_UNAVAILABLE", cause: error,
+      });
+    }
+    throw error;
+  }
+}
+
 // AI requests only. Calendar response parsing and calculations live in calendar.js.
 
 export async function askAi(message) {
-  return ai.interactions.create({
+  return createInteraction({
     model: MODEL,
     input: `Reply in plain text without Markdown formatting. ${message}`,
   });
 }
 
 export async function makeNoteWithAi(message) {
-  return ai.interactions.create({
+  return createInteraction({
     model: MODEL,
     input: messageContent("Format as a Markdown note following the given requirements. Use the user's text, spoken instructions, and readable screenshot/photo content. Do not invent unreadable details.", message),
   });
@@ -56,7 +69,7 @@ const questionSchema = {
 
 export async function createNewCalendarEvent(message, context) {
   const boundary = timedBoundarySchema(context.timeZone);
-  return ai.interactions.create({
+  return createInteraction({
     model: MODEL,
     input: messageContent(`For given details, prepare a Google Calendar event using the JSON schema.
 Read the supplied screenshot/photo or listen to the voice message when present. Combine its details with the caption; do not invent unreadable or missing details.
@@ -103,7 +116,7 @@ export async function createCalendarEventPatch(event, field, message, context) {
     ? { start: boundary, end: boundary }
     : { [field]: { type: ["string", "null"] } };
 
-  return ai.interactions.create({
+  return createInteraction({
     model: MODEL,
     input: `Update the selected Google Calendar event field using the JSON schema.
 Only change the selected field: ${field}. Do not return explanations, IDs, or unrelated fields.
@@ -137,7 +150,7 @@ function expenseContent(prompt, input) {
 }
 
 export async function extractExpenses(input, context) {
-  return ai.interactions.create({
+  return createInteraction({
     model: MODEL,
     input: expenseContent(`Extract expenses from the supplied text, spoken audio, or receipt image. Return only the JSON schema.
 Today's local date: ${context.localDate}. Timezone: ${context.timeZone}. Default currency: ${context.defaultCurrency}.
@@ -156,7 +169,7 @@ If essential information is missing or unreadable, return expenses=[] and a shor
 
 export async function extractExpenseChanges(input, current, context) {
   const fields = Object.fromEntries(Object.entries(expenseFields).map(([key, schema]) => [key, { ...schema, type: ["string", "null"] }]));
-  return ai.interactions.create({
+  return createInteraction({
     model: MODEL,
     input: expenseContent(`Extract only the requested changes to one existing expense. Return the JSON schema, not explanations.
 Today's local date: ${context.localDate}. Timezone: ${context.timeZone}.
