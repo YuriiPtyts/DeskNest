@@ -97,5 +97,5 @@ export const HELP_TEXT = [
   "",
   "Notes stay Markdown on disk and appear as plain text in chat.",
   "Send any ordinary text message to chat with AI.",
-  "Unknown slash commands are not sent to AI and do not consume pending input.",
+  "Unknown text commands are not sent to AI and do not consume pending input.",
 ].join("\n");

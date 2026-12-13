@@ -212,6 +212,7 @@ instead of calling it at the top level.
 | --- | --- |
 | `/start` | Welcome message and command shortcuts. |
 | `/help` | Detailed command guide. |
+| `/cancel` | Cancel your pending note, event, or expense input in this chat, including queued receipt albums. Does not undo saved data; note/event actions already processing may still finish. |
 | `/status` | Bot process uptime. |
 | `/create` | Send note instructions as text, a screenshot/photo, or voice, or tap **Back** to cancel. |
 | `/create <instructions>` | Ask Gemini to create a Markdown note, save its file, and insert metadata into SQLite. |
@@ -237,6 +238,9 @@ instead of calling it at the top level.
 
 Aliases: `/create_note`, `/read_note`, and `/delete_note`.
 Expense aliases: `/check_expenses`, `/delete_expense`, and `/change_expense`.
+
+Unknown text commands show help guidance without consuming a draft or reaching
+AI. Text commands addressed to another bot are ignored.
 
 For several receipts, send `/add_expenses`, then send the photos together as
 one Telegram album (up to 10 images, 20 MB total). The bot parses them together
@@ -521,7 +525,9 @@ journalctl -u desknest -f
 If port binding fails, check `HOST` and `PORT` in `.env`. If authentication
 fails, check `.env` from the project root. Telegram 409 polling errors usually
 mean another process is using the same bot token. Gemini 503 errors indicate
-temporary model unavailability.
+temporary model unavailability; 429 indicates a request/quota limit. The bot
+explains these failures without exposing provider details. Wait before retrying;
+for notes, events, or expenses, reopen the command and resend the details.
 
 ## Tests
 
