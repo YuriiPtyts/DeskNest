@@ -211,3 +211,31 @@ test("cancel clears only the sender's pending input without AI or data writes", 
   assert.equal(inserts.length, 0);
   assert.equal(db.prepare("SELECT count(*) AS count FROM expenses").get().count, 0);
 `));
+
+test("unknown and foreign-bot commands cannot become AI instructions or consume drafts", () => runScenario(`
+  const expense = await import(${JSON.stringify(new URL("../app/expense.js", import.meta.url).href)});
+  for (const command of ["/create", "/add_event", "/add_expenses", "/expenses", "/cancel"]) {
+    await message(command);
+    const tokens = () => [notes.pendingNoteCreation(owner), calendar.pendingEventCreation(owner), expense.pendingExpenseInput(owner)];
+    const before = requests.length, pending = tokens();
+    for (const typo of ["/canel", "/add_expense Coffee 12 PLN", "/unknown@desknest_test_bot"]) {
+      const reply = (await message(typo))[0].text;
+      assert.match(reply, /Unknown command/);
+      assert.ok(reply.includes("/help"));
+      assert.deepEqual(tokens(), pending);
+      assert.equal(requests.length, before);
+    }
+    for (const foreign of ["/create@another_bot", "/cancel@another_bot", "/unknown@another_bot"]) {
+      assert.deepEqual(await message(foreign), []);
+      assert.deepEqual(tokens(), pending);
+      assert.equal(requests.length, before);
+    }
+  }
+  assert.equal(noteCount(), 0);
+  assert.equal(inserts.length, 0);
+  assert.equal(db.prepare("SELECT count(*) AS count FROM expenses").get().count, 0);
+  assert.equal((await message("Hello"))[0].text, "Chat reply");
+  assert.match((await message("/create@desknest_test_bot"))[0].text, /What should your note contain/);
+  assert.match((await message("Write a note"))[0].text, /Its title is Captured note/);
+  assert.equal(noteCount(), 1);
+`));

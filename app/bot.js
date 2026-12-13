@@ -374,6 +374,13 @@ bot.on("message", async (ctx) => {
   let fallback = "Please try again in a moment.";
 
   try {
+    // Registered commands have already run. Never send a typo to AI or save it.
+    const unhandledCommand = /^\/[a-z0-9_]+(?:@([a-z0-9_]+))?(?:\s|$)/i.exec(text || "");
+    if (unhandledCommand) {
+      const target = unhandledCommand[1];
+      if (target && target.toLowerCase() !== ctx.me?.username?.toLowerCase()) return;
+      return await replyText(ctx, "Unknown command. Send /help to see commands, or /cancel to cancel pending input.");
+    }
     if (await queueExpenseAlbum(ctx)) return;
     const captionCommand = /^\/(create|create_note|add_event|add_expenses)(?:\s+([\s\S]*))?$/.exec(ctx.message?.caption || "");
     if (captionCommand && hasMessageAttachment(ctx.message)) {
