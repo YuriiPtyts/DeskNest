@@ -20,6 +20,8 @@ over Wi-Fi and are optional; the system-audio capture helper requires macOS.
   rabbit animations.
 - **ESP8266 audio meter:** a green-to-red LED bar driven by system-audio levels,
   with extra sensitivity to quiet sound and fast peak tracking.
+- **Pi health alerts:** a separate worker sends private Telegram warnings to
+  every allowlisted user for undervoltage, overheating, service failures, and recovery.
 
 ## Guides
 
@@ -494,7 +496,8 @@ bash scripts/install-pi-services.sh
 
 The installer prompts for sudo, installs Syncthing if needed, and creates
 `desknest.service` using your actual project path, user, and Node executable.
-It enables both services at boot. `WorkingDirectory` lets dotenv and SQLite
+It also installs the independent `desknest-health.service` alert worker and
+enables these services at boot. `WorkingDirectory` lets dotenv and SQLite
 find the correct local files. Shutdown closes the HTTP listener, polling, and
 note watcher so restarts do not wait for systemd's stop timeout. Inspect or
 restart the installed service with:
@@ -505,6 +508,32 @@ systemctl status desknest
 sudo systemctl restart desknest
 journalctl -u desknest -f
 ```
+
+### Pi health notifications
+
+For an existing installation, add only the health worker without restarting
+the bot or changing Syncthing:
+
+```sh
+bash scripts/install-pi-health.sh
+systemctl status desknest-health
+journalctl -u desknest-health -f
+```
+
+It uses the existing bot token and sends a private message to **every** user in
+`ALLOWED_TELEGRAM_USER_IDS`. Each recipient must have started a chat with the bot
+and not blocked it. The first message confirms monitoring has started.
+No second Telegram poller is started, so it does not conflict with DeskNest.
+
+Checks include voltage/throttle flags (including brief events latched by the
+Pi firmware), CPU temperature, disk space, the DeskNest service and HTTP endpoint,
+Telegram connectivity, automatic service restarts, reboot detection, and recent
+operational errors. [Health alert details and limitations](docs/PI_HEALTH.md).
+
+**A powerless or disconnected Pi cannot send immediately.** Previously observed
+alerts are queued on disk and retried after connectivity returns. A reboot is
+reported, but its cause is not guessed. Immediate “Pi offline” notifications
+require a separate, always-on external monitor.
 
 ## Current behavior to know
 

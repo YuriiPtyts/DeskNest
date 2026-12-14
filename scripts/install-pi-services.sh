@@ -42,5 +42,7 @@ sudo systemctl enable --now "syncthing@$RUN_USER.service"
 sudo systemctl enable desknest.service
 sudo systemctl restart desknest.service
 
+bash "$PROJECT_DIR/scripts/install-pi-health.sh"
+
 printf '%s\n' "DeskNest and Syncthing services are installed."
 printf '%s\n' "Check: systemctl status desknest syncthing@$RUN_USER"

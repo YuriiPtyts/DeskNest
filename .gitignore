@@ -8,3 +8,4 @@ notes/
 *.db
 *.db-*
 macos/audio-meter/build/
+.health/

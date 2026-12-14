@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node app/server.js",
     "test": "node --test",
+    "health:pi": "node scripts/pi-health.mjs",
     "audio:build": "node scripts/build-audio-meter.mjs --install",
     "audio:setup": "node scripts/setup-audio-meter.mjs"
   },
